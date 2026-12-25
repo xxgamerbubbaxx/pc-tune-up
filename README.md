@@ -18,12 +18,14 @@ It does not work on Windows 7 or 8, macOS or Linux.
 
 ## What it does
 
-- **Home:** live RAM graph, one button for every safe setting, restore point, temp file cleanup and undo
+- **Home:** live RAM graph, CPU use, CPU and graphics card temperature, and every app with its RAM and CPU use, most RAM first. Background processes are listed separately. Below that: one button for every safe setting, restore point, temp file cleanup and undo
 - **Max FPS:** a gaming preset, monitor refresh rate check, graphics driver age, and fast graphics card per game
 - **Settings:** a switch for each tweak
 - **Startup:** choose which apps open with Windows
 - **Apps:** remove extras like News or Copilot
 - **News:** PC headlines and deals, opened in your browser
+
+Everything on Home comes from Windows, so it works the same on Intel, AMD and NVIDIA. The exception is CPU temperature: Windows has no standard way to read it. The app uses Intel's thermal driver (most Intel laptops) or the PC's own temperature sensor, and shows "Not reported" when a PC offers neither, like many desktops.
 
 Options with no downside are marked **Safe**. The rest say **Your choice**. Each one shows if it was already done, and when.
 
@@ -56,4 +58,4 @@ The app and installer are written to `out/`. GitHub also builds every pull reque
 
 GitHub tests every change on real Windows. Version 2.2 was also opened on a real Windows 11 laptop, where the pages, news, deals and driver check worked. Restore points, app removal, power plan switching and the two Apply buttons still need checking on a real PC.
 
-Don't run `cargo test` on your own PC. The tests change real Windows settings and clear the app's undo file.
+Don't run plain `cargo test` on your own PC (`cargo test monitor::` is fine, it only reads). The tests change real Windows settings and clear the app's undo file.

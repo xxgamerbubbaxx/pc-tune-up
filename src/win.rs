@@ -1,6 +1,6 @@
 //! Everything that reads or changes Windows. The window itself is in main.rs.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::os::windows::{fs::MetadataExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -504,86 +504,11 @@ pub fn sweep_all(delete: bool) -> u64 {
 
 // ---------- Hardware ----------
 use windows_sys::core::GUID;
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, Power::PowerReadACValueIndex, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Power::PowerReadACValueIndex, RemoteDesktop::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
-fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+pub fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
 
-/// RAM in use and in total, in bytes
-pub fn memory() -> (u64, u64) {
-    unsafe {
-        let mut s: MEMORYSTATUSEX = std::mem::zeroed();
-        s.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        if GlobalMemoryStatusEx(&mut s) == 0 { return (0, 0) }
-        (s.ullTotalPhys - s.ullAvailPhys, s.ullTotalPhys)
-    }
-}
-/// The same numbers as Task Manager: memory only that app is using. Memory shared between a browser's many
-/// processes would otherwise be counted once for each of them.
-fn private_memory() -> HashMap<String, u64> {
-    #[repr(C)]
-    struct Process { next: u32, threads: u32, private: i64, faults: u32, peak_threads: u32, cycles: u64, times: [i64; 3], name_len: u16, name_max: u16, name: *const u16 }
-    #[link(name = "ntdll")]
-    extern "system" { fn NtQuerySystemInformation(class: i32, out: *mut u64, len: u32, need: *mut u32) -> i32; }
-    let mut sums: HashMap<String, u64> = HashMap::new();
-    let mut buf = vec![0u64; 1 << 17]; // u64 so the entries are aligned
-    unsafe {
-        loop {
-            let mut need = 0;
-            let r = NtQuerySystemInformation(5, buf.as_mut_ptr(), (buf.len() * 8) as u32, &mut need);
-            if r == 0 { break }
-            // 0xC0000004: more room needed
-            if r as u32 != 0xC000_0004 || buf.len() > 1 << 23 { return sums }
-            buf.resize((need as usize / 8 + 8192).max(buf.len() * 2), 0);
-        }
-        let mut at = 0;
-        loop {
-            let p = &*(buf.as_ptr() as *const u8).add(at).cast::<Process>();
-            if !p.name.is_null() && p.private > 0 {
-                let name = String::from_utf16_lossy(std::slice::from_raw_parts(p.name, p.name_len as usize / 2));
-                *sums.entry(label(&name)).or_default() += p.private as u64;
-            }
-            if p.next == 0 { break }
-            at += p.next as usize;
-        }
-    }
-    sums
-}
-fn label(exe: &str) -> String {
-    match exe.strip_suffix(".exe").unwrap_or(exe) { "svchost" => "Windows services".into(), n => n.into() }
-}
-pub fn top_memory(count: usize) -> Vec<(String, u64)> {
-    let mut sums = private_memory();
-    if sums.is_empty() { sums = working_sets() }
-    let mut v: Vec<_> = sums.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v.truncate(count);
-    v
-}
-/// Less exact, for when Windows will not give the numbers above
-fn working_sets() -> HashMap<String, u64> {
-    let mut sums: HashMap<String, u64> = HashMap::new();
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE { return sums }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snap, &mut e) != 0;
-        while more {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-            if !h.is_null() {
-                let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-                if K32GetProcessMemoryInfo(h, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0 {
-                    *sums.entry(label(&narrow(&e.szExeFile))).or_default() += m.WorkingSetSize as u64;
-                }
-                CloseHandle(h);
-            }
-            more = Process32NextW(snap, &mut e) != 0;
-        }
-        CloseHandle(snap);
-    }
-    sums
-}
 /// Main monitor: refresh rate now, and the best it offers at this resolution
 pub fn refresh_rate() -> Option<(u32, u32)> {
     unsafe {
@@ -775,7 +700,6 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         reader.join().unwrap();
 
-        assert!(memory().1 > 0 && !top_memory(5).is_empty());
         let _ = fs::remove_dir_all(data_dir());
     }
 
@@ -785,12 +709,5 @@ mod tests {
         let apps = installed_apps().unwrap();
         println!("{} Store apps", apps.len());
         assert!(!apps.is_empty());
-    }
-    #[test]
-    #[ignore = "needs real Windows"]
-    fn live_memory() {
-        let top = top_memory(5);
-        println!("{top:?}");
-        assert!(!private_memory().is_empty());
     }
 }
