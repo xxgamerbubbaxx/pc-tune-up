@@ -446,7 +446,7 @@ pub fn installed_apps() -> Res<HashSet<String>> {
     Ok(powershell("Get-AppxPackage | ForEach-Object { $_.Name }")?.lines().map(|l| l.trim().to_string()).collect())
 }
 
-fn windows_dir() -> PathBuf { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())) }
+pub fn windows_dir() -> PathBuf { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())) }
 fn hidden(exe: &str) -> Command {
     // The 32-bit version on 64-bit Windows has to ask for the real System32
     let real = windows_dir().join("Sysnative");
@@ -506,8 +506,8 @@ pub fn sweep_all(delete: bool) -> u64 {
 use windows_sys::core::GUID;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, Power::PowerReadACValueIndex, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
-fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+pub fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
 
 /// RAM in use and in total, in bytes
 pub fn memory() -> (u64, u64) {
@@ -518,14 +518,21 @@ pub fn memory() -> (u64, u64) {
         (s.ullTotalPhys - s.ullAvailPhys, s.ullTotalPhys)
     }
 }
-/// The same numbers as Task Manager: memory only that app is using. Memory shared between a browser's many
-/// processes would otherwise be counted once for each of them.
-fn private_memory() -> HashMap<String, u64> {
+/// One running process, as Windows reports it
+pub struct Process { pub pid: u32, pub started: i64, pub exe: String, pub memory: u64, pub cpu: i64, pub io: i64, pub service: bool }
+
+/// Everything that is running. The memory is what only that process uses, the same number Task Manager shows.
+/// Memory shared between a browser's many processes would otherwise be counted once for each of them.
+pub fn processes() -> Vec<Process> {
     #[repr(C)]
-    struct Process { next: u32, threads: u32, private: i64, faults: u32, peak_threads: u32, cycles: u64, times: [i64; 3], name_len: u16, name_max: u16, name: *const u16 }
+    struct Raw {
+        next: u32, threads: u32, private: i64, faults: u32, peak_threads: u32, cycles: u64, started: i64, user: i64, kernel: i64,
+        name_len: u16, name_max: u16, name: *const u16, priority: i32, pid: usize, parent: usize, handles: u32, session: u32,
+        key: usize, peak_virtual: usize, virtual_size: usize, page_faults: u32, sizes: [usize; 9], operations: [i64; 3], read: i64, written: i64,
+    }
     #[link(name = "ntdll")]
     extern "system" { fn NtQuerySystemInformation(class: i32, out: *mut u64, len: u32, need: *mut u32) -> i32; }
-    let mut sums: HashMap<String, u64> = HashMap::new();
+    let mut list = Vec::new();
     let mut buf = vec![0u64; 1 << 17]; // u64 so the entries are aligned
     unsafe {
         loop {
@@ -533,23 +540,44 @@ fn private_memory() -> HashMap<String, u64> {
             let r = NtQuerySystemInformation(5, buf.as_mut_ptr(), (buf.len() * 8) as u32, &mut need);
             if r == 0 { break }
             // 0xC0000004: more room needed
-            if r as u32 != 0xC000_0004 || buf.len() > 1 << 23 { return sums }
+            if r as u32 != 0xC000_0004 || buf.len() > 1 << 23 { return list }
             buf.resize((need as usize / 8 + 8192).max(buf.len() * 2), 0);
         }
         let mut at = 0;
         loop {
-            let p = &*(buf.as_ptr() as *const u8).add(at).cast::<Process>();
-            if !p.name.is_null() && p.private > 0 {
-                let name = String::from_utf16_lossy(std::slice::from_raw_parts(p.name, p.name_len as usize / 2));
-                *sums.entry(label(&name)).or_default() += p.private as u64;
+            let p = &*(buf.as_ptr() as *const u8).add(at).cast::<Raw>();
+            // The only one without a name is the idle time
+            if !p.name.is_null() && p.pid != 0 {
+                let exe = String::from_utf16_lossy(std::slice::from_raw_parts(p.name, p.name_len as usize / 2));
+                list.push(Process { pid: p.pid as u32, started: p.started, exe, memory: if p.private > 0 { p.private as u64 } else { p.sizes[1] as u64 }, cpu: p.user + p.kernel, io: p.read + p.written, service: p.session == 0 });
             }
             if p.next == 0 { break }
             at += p.next as usize;
         }
     }
+    list
+}
+fn private_memory() -> HashMap<String, u64> {
+    let mut sums: HashMap<String, u64> = HashMap::new();
+    for p in processes() { if p.memory > 0 { *sums.entry(label(&p.exe)).or_default() += p.memory } }
     sums
 }
-fn label(exe: &str) -> String {
+
+/// The accent color picked in Windows, in the shade it uses for light or dark mode
+pub fn accent(dark: bool) -> Option<[u8; 3]> {
+    let v = reg::raw("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette").ok()??;
+    let at = if dark { 4 } else { 16 }; // 8 shades from light to dark, 4 bytes each
+    Some([*v.bytes.get(at)?, *v.bytes.get(at + 1)?, *v.bytes.get(at + 2)?])
+}
+
+/// The look picked in Settings
+pub fn saved_theme() -> usize { fs::read_to_string(data_dir().join("theme")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0) }
+pub fn save_theme(n: usize) -> Res<()> {
+    fs::create_dir_all(data_dir()).map_err(msg)?;
+    fs::write(data_dir().join("theme"), n.to_string()).map_err(msg)
+}
+
+pub fn label(exe: &str) -> String {
     match exe.strip_suffix(".exe").unwrap_or(exe) { "svchost" => "Windows services".into(), n => n.into() }
 }
 pub fn top_memory(count: usize) -> Vec<(String, u64)> {

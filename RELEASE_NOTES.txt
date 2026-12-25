@@ -1,1 +1,3 @@
-The app now tells you when a new version is ready and can update itself.
+New Tasks page, like Task Manager: see what uses your CPU, RAM and graphics card, and what is safe to end.
+New themes in Settings: Neon purple, Red and black, Gold and Green.
+Match Windows now uses your accent color.

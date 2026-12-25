@@ -2,7 +2,7 @@
 
 A Windows 10 and 11 app that lowers background RAM use, sets your PC up for games, and shows PC news and deals. Written in Rust.
 
-![Home page](screenshots/home-dark.png)
+![Tasks page](screenshots/tasks.png)
 
 ## Install
 
@@ -19,8 +19,9 @@ It does not work on Windows 7 or 8, macOS or Linux.
 ## What it does
 
 - **Home:** live RAM graph, one button for every safe setting, restore point, temp file cleanup and undo
+- **Tasks:** see what uses your CPU and RAM, and end apps that are stuck
 - **Max FPS:** a gaming preset, monitor refresh rate check, graphics driver age, and fast graphics card per game
-- **Settings:** a switch for each tweak
+- **Settings:** a switch for each tweak, and themes
 - **Startup:** choose which apps open with Windows
 - **Apps:** remove extras like News or Copilot
 - **News:** PC headlines and deals, opened in your browser
