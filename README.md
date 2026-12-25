@@ -23,7 +23,7 @@ It does not work on Windows 7 or 8, macOS or Linux.
 - **Max FPS:** a gaming preset, monitor refresh rate check, graphics driver age, and fast graphics card per game
 - **Settings:** a switch for each tweak, and themes
 - **Startup:** choose which apps open with Windows
-- **Apps:** remove extras like News or Copilot
+- **Apps:** uninstall programs and clean up what they leave behind, and remove Windows extras like News or Copilot
 - **News:** PC headlines and deals, opened in your browser
 
 Options with no downside are marked **Safe**. The rest say **Your choice**. Each one shows if it was already done, and when.

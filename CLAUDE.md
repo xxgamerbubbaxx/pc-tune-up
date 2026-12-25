@@ -7,6 +7,7 @@ Windows 10 and 11 tune-up app in Rust, drawn with egui. It runs as administrator
 - `src/main.rs`: the window, pages and buttons
 - `src/win.rs`: everything that reads or changes Windows. Settings are the list in `all_tweaks()`
 - `src/tasks.rs`: the Tasks page, and `judge()`, which decides what is safe to end
+- `src/uninstall.rs`: the uninstaller. `may_remove()` and `may_remove_key()` have the last word on what can be deleted
 - `src/news.rs`: news and deals feeds
 - `src/update.rs`: updates from GitHub releases
 - `setup.nsi`: the installer
@@ -21,6 +22,7 @@ Windows 10 and 11 tune-up app in Rust, drawn with egui. It runs as administrator
 - Two settings must not use the same registry value. A test checks this.
 - Slow work goes in `App::work` or `App::spawn`, never in drawing code.
 - Commands given to PowerShell must be fixed text, never anything from a file, feed or the user.
+- Never weaken `may_remove()` or `may_remove_key()`, and never delete without the Recycle Bin or a backup.
 - Never weaken the SHA-256 check in `update.rs`.
 - Don't run `cargo test` on someone's own PC: it changes real settings. Let GitHub run it, or use Wine.
 

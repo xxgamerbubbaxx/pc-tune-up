@@ -3,11 +3,13 @@
 mod win;
 mod news;
 mod tasks;
+mod uninstall;
 mod update;
 
 use win::*;
 use eframe::egui::{self, *};
 use news::{News, Topic};
+use uninstall::{Kind, Left, Program};
 use tasks::{Group, Pid, Safety, Task, Tasks};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -68,7 +70,11 @@ enum Act {
     AskPoint, AskUndo, Undo, AskTemp, Temp, AskRemove(usize), Remove(usize),
     CheckUpdate, AskUpdate, Update, Open(String), AddGame, DropGame(String), LoadNews,
     AskEnd(String, &'static str, Vec<Pid>), End(String, Vec<Pid>), Theme(usize),
+    AskUninstall(Program), Uninstall(Program), Look, AskClean, Clean, Finish,
 }
+/// A program being uninstalled, and what it left behind once that is known
+struct Removing { program: Program, left: Option<Vec<Left>>, still: bool }
+
 struct Dialog { text: String, yes: Option<Act>, no: &'static str }
 
 type Done = Box<dyn FnOnce(&mut App) + Send>;
@@ -86,6 +92,7 @@ struct App {
     mem: (u64, u64), top: Vec<(String, u64)>, sampled: Option<Instant>, sampling: bool, trail: VecDeque<(Instant, f32)>,
     tasks: Tasks, before: tasks::Before, icons: HashMap<String, Option<TextureHandle>>, sort: Sort, up: bool, find: String,
     opened: HashSet<(String, bool)>, picked: Option<((String, bool), Option<Pid>)>,
+    programs: Option<Vec<Program>>, removing: Option<Removing>, extras: bool, by_size: bool, wanted: String,
     temp: Option<u64>, apps: Option<HashSet<String>>, apps_failed: bool,
     newest: Option<Result<Option<update::Update>, String>>, // None while checking
     news: Option<News>, news_loading: bool, deals: bool, topic: Option<Topic>, search: String,
@@ -101,7 +108,7 @@ impl App {
             frames: 0, tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
             dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None,
             tasks: Tasks::default(), before: tasks::Before::default(), icons: HashMap::new(), sort: Sort::Memory, up: false, find: String::new(),
-            opened: HashSet::new(), picked: None, apps: None, apps_failed: false,
+            opened: HashSet::new(), picked: None, programs: None, removing: None, extras: false, by_size: false, wanted: String::new(), apps: None, apps_failed: false,
             newest: None, news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
         };
         if different_user() {
@@ -145,12 +152,27 @@ impl App {
         self.say(doing);
         self.spawn(work, |a, r| { a.busy = false; done(a, r); if !a.busy { a.refresh() } });
     }
+    fn add_icons(&mut self, icons: Vec<(String, Option<Vec<u8>>)>) {
+        for (path, px) in icons {
+            let img = px.map(|px| self.ctx.load_texture(&path, ColorImage::from_rgba_unmultiplied([tasks::ICON; 2], &px), TextureOptions::LINEAR));
+            self.icons.insert(path, img);
+        }
+    }
+    fn load_programs(&self) {
+        let known: HashSet<String> = self.icons.keys().cloned().collect();
+        self.spawn(move || {
+            let list = uninstall::programs();
+            let paths: HashSet<String> = list.iter().filter_map(|p| p.icon.clone()).filter(|p| !known.contains(p)).collect();
+            (list, paths.into_iter().map(|p| { let i = tasks::icon(&p); (p, i) }).collect::<Vec<_>>())
+        }, |a, (list, icons)| { a.programs = Some(list); a.add_icons(icons) });
+    }
     fn check_temp(&self) { self.spawn(|| sweep_all(false), |a, n| a.temp = Some(n)) }
 
     fn go(&mut self, page: Page) {
         self.page = page;
         self.sampled = None; // new numbers straight away
         self.refresh();
+        if page == Page::Apps { self.load_programs() }
         if page == Page::Apps && self.apps.is_none() && !self.busy {
             self.work("Looking for installed apps...", installed_apps, |a, r| match r {
                 Ok(x) => { a.apps = Some(x); a.apps_failed = false; a.say("Ready.") }
@@ -277,6 +299,50 @@ impl App {
                 a.picked = None;
                 a.sampled = None;
             }),
+            Act::AskUninstall(p) => {
+                let warn = if p.needed { "Other programs or your hardware may need this one. Only remove it if you are sure.\n\n" } else { "" };
+                self.ask(format!("Uninstall {}?\n\n{warn}This opens its own uninstaller. When that is done, PC Tune-Up looks for what it left behind.", p.name), Act::Uninstall(p));
+            }
+            Act::Uninstall(p) => {
+                let q = p.clone();
+                self.work(&format!("Opening the uninstaller for {}...", p.name), move || q.start(), move |a, r| {
+                    let missing = r.is_err();
+                    match r {
+                        Ok(()) => a.say(format!("Finish the {} uninstaller.", p.name)),
+                        Err(e) => a.oops(format!("Its uninstaller did not open: {e}")),
+                    }
+                    a.removing = Some(Removing { program: p, left: None, still: true });
+                    if missing { a.act(Act::Look) } // broken: only the leftovers are left to deal with
+                });
+            }
+            Act::Look => if let Some(x) = &self.removing {
+                let p = x.program.clone();
+                self.work("Looking for leftovers...", move || Ok((uninstall::leftovers(&p), p.installed())), |a, r| {
+                    let Ok((left, still)) = r else { return };
+                    a.say(if left.is_empty() { "No leftovers found.".into() } else { format!("Found {} leftover(s). Check the list before removing anything.", left.len()) });
+                    if let Some(x) = &mut a.removing { x.left = Some(left); x.still = still }
+                    a.load_programs();
+                });
+            },
+            Act::AskClean => if let Some(Removing { left: Some(left), program, still }) = &self.removing {
+                let n = left.iter().filter(|l| l.tick).count();
+                let warn = if *still { format!("{} still looks installed, so removing its files can break it.\n\n", program.name) } else { String::new() };
+                self.ask(format!("Remove {n} leftover(s) of {}?\n\n{warn}Files go to the Recycle Bin. Registry entries are saved first, so they can be put back.", program.name), Act::Clean);
+            },
+            Act::Clean => if let Some(Removing { left: Some(left), program, .. }) = &self.removing {
+                let (p, items): (_, Vec<Left>) = (program.clone(), left.iter().filter(|l| l.tick).cloned().collect());
+                let n = items.len();
+                self.work("Removing leftovers...", move || uninstall::clean(&p, &items), move |a, r| {
+                    match r {
+                        Ok(0) => a.say(format!("{n} leftover(s) removed. Files are in the Recycle Bin.")),
+                        Ok(bad) => a.oops(format!("{} removed. {bad} could not be, maybe because something is still using them.", n - bad)),
+                        Err(e) => a.oops(format!("That did not work: {e}")),
+                    }
+                    a.removing = None;
+                    a.load_programs();
+                });
+            },
+            Act::Finish => { self.removing = None; self.load_programs(); self.say("Ready.") }
             Act::Open(url) => if let Err(e) = open(&url) { self.oops(format!("Could not open {url}: {e}")) },
             Act::AddGame => self.work("Choose the game's .exe file.", || Ok(rfd::FileDialog::new().set_title("Choose a game").add_filter("Games", &["exe"]).pick_file()), |a, r| {
                 let Ok(Some(p)) = r else { a.say("Ready."); return };
@@ -407,9 +473,77 @@ impl App {
         act
     }
 
-    fn apps(&self, ui: &mut Ui) -> Option<Act> {
+    fn apps(&mut self, ui: &mut Ui) -> Option<Act> {
+        head(ui, "Apps", if self.extras { "Windows extras. Safe ones hold nothing of yours, and all of them are free in the Microsoft Store." }
+            else { "Uninstall programs, then clean up the files and registry entries they leave behind." });
+        ui.horizontal(|ui| {
+            if chip(ui, "Programs", !self.extras) { self.extras = false }
+            if chip(ui, "Windows extras", self.extras) { self.extras = true }
+            if self.extras { return }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Sort by").color(pal().dim));
+            if chip(ui, "Name", !self.by_size) { self.by_size = false }
+            if chip(ui, "Size", self.by_size) { self.by_size = true }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_sized([ui.available_width().min(230.0), 34.0], TextEdit::singleline(&mut self.wanted).hint_text(RichText::new("Search programs").color(pal().dim)).vertical_align(Align::Center).margin(Margin::symmetric(10, 6)))
+                    .widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Search programs"));
+            });
+        });
+        ui.add_space(10.0);
+        if self.extras { self.extra_apps(ui) } else { self.uninstaller(ui) }
+    }
+
+    fn uninstaller(&mut self, ui: &mut Ui) -> Option<Act> {
         let mut act = None;
-        head(ui, "Remove apps", "Safe ones hold nothing of yours. You can get any of these back free from the Microsoft Store.");
+        let free = !self.busy;
+        if let Some(x) = &mut self.removing {
+            Frame::new().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().accent)).corner_radius(7).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let name = &x.program.name;
+                let Some(left) = &mut x.left else {
+                    ui.label(RichText::new(format!("Uninstalling {name}")).font(bold(16.0)).color(pal().text));
+                    ui.label(RichText::new("Finish its uninstaller window. The leftovers show up here when it is done.").color(pal().dim));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if button(ui, "Look for leftovers", true, free, 160.0) { act = Some(Act::Look) }
+                        if button(ui, "Cancel", false, free, 100.0) { act = Some(Act::Finish) }
+                    });
+                    return;
+                };
+                ui.label(RichText::new(if left.is_empty() { format!("No leftovers from {name}") } else { format!("Left behind by {name}") }).font(bold(16.0)).color(pal().text));
+                if x.still { ui.label(RichText::new(format!("{name} still looks installed. If you stopped its uninstaller, press Done and leave these alone.")).color(pal().red)); }
+                ui.add_space(6.0);
+                for l in left.iter_mut() {
+                    ui.horizontal(|ui| {
+                        if toggle(ui, l.tick, free, &l.path) { l.tick = !l.tick }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(Label::new(RichText::new(&l.path).size(13.5).color(pal().text)).truncate());
+                            let size = if l.kind == Kind::Folder { format!(", {}", mb(l.size)) } else { String::new() };
+                            ui.label(RichText::new(format!("{}{size}", l.about)).size(12.5).color(pal().dim));
+                        });
+                    });
+                    ui.add_space(5.0);
+                }
+                ui.horizontal(|ui| {
+                    let n = left.iter().filter(|l| l.tick).count();
+                    if !left.is_empty() && button(ui, "Remove chosen", true, free && n > 0, 150.0) { act = Some(Act::AskClean) }
+                    if button(ui, "Done", false, free, 100.0) { act = Some(Act::Finish) }
+                });
+            });
+            ui.add_space(12.0);
+        }
+        let Some(all) = &self.programs else { note(ui, "Loading..."); return act };
+        let words = self.wanted.to_lowercase();
+        let mut list: Vec<&Program> = all.iter().filter(|p| p.name.to_lowercase().contains(&words) || p.publisher.to_lowercase().contains(&words)).collect();
+        if self.by_size { list.sort_by(|a, b| b.size.cmp(&a.size)) }
+        note(ui, &format!("{} programs", list.len()));
+        for p in list { if program_row(ui, p, &self.icons, free && self.removing.is_none()) { act = Some(Act::AskUninstall(p.clone())) } }
+        act
+    }
+
+    fn extra_apps(&self, ui: &mut Ui) -> Option<Act> {
+        let mut act = None;
         let Some(have) = &self.apps else {
             note(ui, if self.apps_failed { "Could not read your apps. Open this page again to retry." } else { "Looking for installed apps..." });
             return None;
@@ -664,19 +798,18 @@ impl App {
                 let home = self.page == Page::Home;
                 let before = (self.page == Page::Tasks).then(|| std::mem::take(&mut self.before));
                 let known: HashSet<String> = self.icons.keys().cloned().collect();
-                self.spawn(move || (memory(), home.then(|| top_memory(5)), before.map(|mut b| {
+                let leaving = self.removing.as_ref().filter(|x| x.left.is_none()).map(|x| x.program.clone());
+                self.spawn(move || (leaving.is_some_and(|p| !p.installed()), memory(), home.then(|| top_memory(5)), before.map(|mut b| {
                     let t = tasks::read(&mut b);
                     let paths: HashSet<String> = t.list.iter().filter_map(|t| t.path.clone()).filter(|p| !known.contains(p)).collect();
                     let icons: Vec<_> = paths.into_iter().map(|p| { let i = tasks::icon(&p); (p, i) }).collect();
                     (t, b, icons)
-                })), |a, (m, t, k)| {
+                })), |a, (gone, m, t, k)| {
+                    if gone && !a.busy && a.removing.as_ref().is_some_and(|x| x.left.is_none()) { a.act(Act::Look) }
                     if let Some((t, b, icons)) = k {
                         a.tasks = t;
                         a.before = b;
-                        for (path, px) in icons {
-                            let img = px.map(|px| a.ctx.load_texture(&path, ColorImage::from_rgba_unmultiplied([tasks::ICON; 2], &px), TextureOptions::LINEAR));
-                            a.icons.insert(path, img);
-                        }
+                        a.add_icons(icons);
                     }
                     let now = Instant::now();
                     a.mem = m;
@@ -755,7 +888,7 @@ impl App {
 
 // ---------- Drawing ----------
 fn mb(bytes: u64) -> String {
-    if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", bytes >> 20) }
+    if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else if bytes >= 1 << 20 { format!("{} MB", bytes >> 20) } else { format!("{} KB", bytes.div_ceil(1024)) }
 }
 fn stem(path: &str) -> String { std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy().into_owned()) }
 
@@ -862,6 +995,29 @@ fn card<R>(ui: &mut Ui, right: f32, left: impl FnOnce(&mut Ui), control: impl Fn
     }).inner;
     ui.add_space(8.0);
     r
+}
+
+fn program_row(ui: &mut Ui, x: &Program, icons: &HashMap<String, Option<TextureHandle>>, free: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+    ui.add_space(2.0);
+    if !ui.is_rect_visible(rect) { return false }
+    let p = ui.painter();
+    p.rect(rect, 7.0, pal().card, Stroke::new(1.0_f32, pal().line), StrokeKind::Inside);
+    let y = rect.center().y;
+    let spot = Rect::from_center_size(pos2(rect.left() + 32.0, y), vec2(28.0, 28.0));
+    match x.icon.as_ref().and_then(|i| icons.get(i)).and_then(|i| i.as_ref()) {
+        Some(tex) => { p.image(tex.id(), spot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+        None => { p.rect(spot.shrink(3.0), 3.0, pal().track, Stroke::new(1.0_f32, pal().off), StrokeKind::Inside); }
+    }
+    let edge = rect.right() - 128.0;
+    if x.size > 0 { p.text(pos2(edge, y), Align2::RIGHT_CENTER, mb(x.size), FontId::proportional(13.5), pal().text); }
+    let names = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(edge - 80.0, rect.bottom())).intersect(p.clip_rect()));
+    let title = names.text(pos2(rect.left() + 60.0, y - 9.0), Align2::LEFT_CENTER, &x.name, bold(14.5), pal().text);
+    if x.needed { names.text(pos2(title.right() + 10.0, y - 9.0), Align2::LEFT_CENTER, "Better not", bold(11.5), pal().red); }
+    let about: Vec<&str> = [&x.publisher, &x.version, &x.date].into_iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect();
+    names.text(pos2(rect.left() + 60.0, y + 10.0), Align2::LEFT_CENTER, about.join("  \u{2022}  "), FontId::proportional(12.5), pal().dim);
+    let spot = Rect::from_center_size(pos2(rect.right() - 62.0, y), vec2(96.0, 34.0));
+    button(&mut ui.new_child(UiBuilder::new().max_rect(spot).id_salt(&x.key)), "Uninstall", false, free, 96.0)
 }
 
 /// Bytes a second, such as "1.4 MB/s"

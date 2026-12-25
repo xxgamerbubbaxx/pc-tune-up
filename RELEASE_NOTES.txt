@@ -1,3 +1,1 @@
-New Tasks page, like Task Manager: see what uses your CPU, RAM and graphics card, and what is safe to end.
-New themes in Settings: Neon purple, Red and black, Gold and Green.
-Match Windows now uses your accent color.
+New uninstaller on the Apps page: uninstall programs, then clean up the files and registry entries they leave behind. Files go to the Recycle Bin.
