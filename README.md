@@ -6,7 +6,7 @@ A Windows 11 app that lowers background RAM use, sets your PC up for games, and 
 
 ## Install
 
-Download `PC-Tune-Up-Setup.exe` from [Releases](../../releases) and run it. The app isn't signed, so Windows may say "Unknown publisher".
+Download [PC-Tune-Up-Setup.exe](installer/PC-Tune-Up-Setup.exe) and run it. The app isn't signed, so Windows may say "Unknown publisher".
 
 ## What it does
 
