@@ -75,6 +75,16 @@ pub mod reg {
             None => Ok(()),
         }
     }
+    pub fn keys(path: &str) -> Vec<String> {
+        let (root, sub) = split(path);
+        root.open_subkey_with_flags(sub, KEY_READ | KEY_WOW64_64KEY).map(|k| k.enum_keys().flatten().collect()).unwrap_or_default()
+    }
+    /// Removes a key and everything in it. Only uninstall.rs uses this, after checking and backing up.
+    pub fn delete_tree(path: &str) -> Res<()> {
+        let (root, sub) = split(path);
+        let (parent, name) = sub.rsplit_once('\\').filter(|x| !x.1.is_empty()).ok_or("not a key")?;
+        root.open_subkey_with_flags(parent, KEY_ALL_ACCESS | KEY_WOW64_64KEY).and_then(|k| k.delete_subkey_all(name)).map_err(msg)
+    }
     pub fn names(path: &str) -> Vec<String> {
         let (root, sub) = split(path);
         root.open_subkey_with_flags(sub, KEY_READ | KEY_WOW64_64KEY).map(|k| k.enum_values().flatten().map(|v| v.0).collect()).unwrap_or_default()
@@ -281,7 +291,7 @@ impl Entry {
     }
 }
 
-fn data_dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("PC-Tune-Up") }
+pub fn data_dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("PC-Tune-Up") }
 
 /// The window reads these files while a worker thread may be saving them, and Windows will not replace a file that is open
 static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -447,7 +457,7 @@ pub fn installed_apps() -> Res<HashSet<String>> {
 }
 
 pub fn windows_dir() -> PathBuf { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())) }
-fn hidden(exe: &str) -> Command {
+pub fn hidden(exe: &str) -> Command {
     // The 32-bit version on 64-bit Windows has to ask for the real System32
     let real = windows_dir().join("Sysnative");
     let mut c = Command::new(if real.is_dir() { real } else { windows_dir().join("System32") }.join(exe));
