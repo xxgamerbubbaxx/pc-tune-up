@@ -6,7 +6,7 @@ A Windows 10 and 11 app that lowers background RAM use, sets your PC up for game
 
 ## Install
 
-Download [PC-Tune-Up-Setup.exe](installer/PC-Tune-Up-Setup.exe) and run it. The app isn't signed, so Windows may say "Unknown publisher".
+Download [PC-Tune-Up-Setup.exe](https://github.com/xxgamerbubbaxx/pc-tune-up/releases/latest/download/PC-Tune-Up-Setup.exe) and run it. The app isn't signed, so Windows may say "Unknown publisher".
 
 ## Works on
 
@@ -29,6 +29,14 @@ Options with no downside are marked **Safe**. The rest say **Your choice**. Each
 
 It never touches Windows Update, Defender, the Microsoft Store, Secure Boot or TPM.
 
+## Updates
+
+When a new version is out, an **Update** button shows at the top. One click downloads it from this repo, checks the file, installs it and opens the app again.
+
+## Help make it
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Anyone can suggest a change, and you can use Claude to do it.
+
 ## Undo
 
 **Undo settings** on Home restores every setting to its original value. It does not bring back removed apps, deleted temp files or startup changes. Removed apps can be reinstalled from the Microsoft Store.
@@ -42,10 +50,10 @@ rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
 sh build.sh
 ```
 
-The app and installer are written to `out/`.
+The app and installer are written to `out/`. GitHub also builds every pull request, so you can skip this.
 
 ## Testing so far
 
-Automated tests run in Wine. Version 2.2 was also opened on a real Windows 11 laptop, where the pages, news, deals and driver check worked. Restore points, app removal, power plan switching and the two Apply buttons still need checking on real Windows.
+GitHub tests every change on real Windows. Version 2.2 was also opened on a real Windows 11 laptop, where the pages, news, deals and driver check worked. Restore points, app removal, power plan switching and the two Apply buttons still need checking on a real PC.
 
 Don't run `cargo test` on your own PC. The tests change real Windows settings and clear the app's undo file.

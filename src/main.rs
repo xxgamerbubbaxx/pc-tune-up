@@ -2,6 +2,7 @@
 //! PC Tune-Up: the window. Everything that changes Windows is in win.rs.
 mod win;
 mod news;
+mod update;
 
 use win::*;
 use eframe::egui::{self, *};
@@ -34,7 +35,7 @@ const PAGES: [(Page, &str); 6] = [(Page::Home, "Home"), (Page::Fps, "Max FPS"), 
 enum Act {
     AskSafe, AskFps, Apply { fps: bool, point: bool }, Tweak(usize, bool), Startup(usize, bool),
     AskPoint, AskUndo, Undo, AskTemp, Temp, AskRemove(usize), Remove(usize),
-    Open(String), AddGame, DropGame(String), LoadNews,
+    CheckUpdate, AskUpdate, Update, Open(String), AddGame, DropGame(String), LoadNews,
 }
 struct Dialog { text: String, yes: Option<Act>, no: &'static str }
 
@@ -52,6 +53,7 @@ struct App {
     status: String, bad: bool, busy: bool, dialog: Option<Dialog>,
     mem: (u64, u64), top: Vec<(String, u64)>, sampled: Option<Instant>, sampling: bool, trail: VecDeque<(Instant, f32)>,
     temp: Option<u64>, apps: Option<HashSet<String>>, apps_failed: bool,
+    newest: Option<Result<Option<update::Update>, String>>, // None while checking
     news: Option<News>, news_loading: bool, deals: bool, topic: Option<Topic>, search: String,
     tx: Sender<Done>, rx: Receiver<Done>, ctx: Context,
 }
@@ -63,7 +65,7 @@ impl App {
         let mut a = App {
             frames: 0, tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
             dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None, apps: None, apps_failed: false,
-            news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
+            newest: None, news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
         };
         if different_user() {
             a.dialog = Some(Dialog { yes: None, no: "OK", text: "You signed in to Windows with one account and gave permission with another.\n\n\
@@ -71,6 +73,7 @@ impl App {
         }
         a.refresh();
         a.check_temp();
+        a.spawn(|| { update::tidy(); update::check() }, |a, r| a.newest = Some(r));
         a
     }
 
@@ -203,6 +206,28 @@ impl App {
                 Ok(()) => { if let Some(x) = &mut a.apps { x.remove(APPS[i].id); } a.say(format!("{} removed.", APPS[i].name)) }
                 Err(e) => a.oops(format!("That did not work: {e}")),
             }),
+            Act::CheckUpdate => {
+                self.newest = None;
+                self.work("Checking for updates...", || Ok(update::check()), |a, r| {
+                    let Ok(r) = r else { return };
+                    match &r {
+                        Ok(Some(u)) => a.say(format!("Version {} is ready to install.", u.version)),
+                        Ok(None) => a.say("You have the newest version."),
+                        Err(e) => a.oops(format!("Could not check for updates: {e}")),
+                    }
+                    a.newest = Some(r);
+                });
+            }
+            Act::AskUpdate => if let Some(Ok(Some(u))) = &self.newest {
+                let notes = if u.notes.is_empty() { String::new() } else { format!("What's new:\n{}\n\n", u.notes) };
+                self.ask(format!("Update PC Tune-Up from {} to {}?\n\n{notes}The app closes, updates and opens again by itself. Your settings and undo history stay.", update::VERSION, u.version), Act::Update);
+            },
+            Act::Update => if let Some(Ok(Some(u))) = self.newest.clone() {
+                self.work("Downloading the update...", move || update::install(&u), |a, r| match r {
+                    Ok(()) => std::process::exit(0), // the installer takes over from here
+                    Err(e) => a.oops(format!("Could not update: {e}.")),
+                });
+            },
             Act::Open(url) => if let Err(e) = open(&url) { self.oops(format!("Could not open {url}: {e}")) },
             Act::AddGame => self.work("Choose the game's .exe file.", || Ok(rfd::FileDialog::new().set_title("Choose a game").add_filter("Games", &["exe"]).pick_file()), |a, r| {
                 let Ok(Some(p)) = r else { a.say("Ready."); return };
@@ -247,6 +272,14 @@ impl App {
         let undo = self.state.can_undo;
         if row(ui, "Undo settings", Some(true), "Puts back every setting changed here", if undo { "Your original settings are saved" } else { "Nothing to undo yet" }, false,
             |ui| button(ui, "Undo settings", false, free && undo, 176.0)) { act = Some(Act::AskUndo) }
+        let v = update::VERSION;
+        let (info, s, d, label, next) = match &self.newest {
+            None => (format!("You have version {v}"), "Checking...".into(), false, "Check now", Act::CheckUpdate),
+            Some(Ok(None)) => (format!("You have version {v}"), "You have the newest version".into(), true, "Check now", Act::CheckUpdate),
+            Some(Ok(Some(u))) => (format!("You have version {v}"), format!("Version {} is ready", u.version), false, "Update", Act::AskUpdate),
+            Some(Err(e)) => (format!("You have version {v}"), format!("Could not check for updates ({e})"), false, "Check now", Act::CheckUpdate),
+        };
+        if row(ui, "App updates", None, &info, &s, d, |ui| button(ui, label, label == "Update", free && self.newest.is_some(), 176.0)) { act = Some(next) }
         act
     }
 
@@ -441,13 +474,16 @@ impl App {
                 ui.add(Label::new(RichText::new(&self.status).color(if self.bad { pal().red } else { pal().dim })).truncate());
             });
         });
+        let mut act = None;
         TopBottomPanel::top("nav").frame(Frame::new().fill(pal().bar).inner_margin(Margin::symmetric(20, 0))).show_separator_line(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (p, name) in PAGES { if nav(ui, p, name, self.page == p) { self.go(p) } }
+                if matches!(self.newest, Some(Ok(Some(_)))) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, "Update", true, !self.busy, 90.0) { act = Some(Act::AskUpdate) });
+                }
             });
         });
-        let mut act = None;
         CentralPanel::default().frame(Frame::new().fill(pal().bg)).show(ctx, |ui| {
             ScrollArea::vertical().id_salt((self.page as usize, self.deals)).auto_shrink(false).show(ui, |ui| {
                 // On a big window the page stays readable in the middle, like Windows Settings
@@ -459,7 +495,7 @@ impl App {
                     ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     ui.set_width(ui.available_width() - side);
-                    act = match self.page {
+                    let clicked = match self.page {
                         Page::Home => self.home(ui),
                         Page::Fps => self.fps(ui),
                         Page::Settings => { head(ui, "Settings", "Switch on what you want. Switching one off puts it back."); self.tweak_rows(ui, true) }
@@ -467,6 +503,7 @@ impl App {
                         Page::Apps => self.apps(ui),
                         Page::News => self.news(ui),
                     };
+                    if clicked.is_some() { act = clicked }
                     });
                 });
                 ui.add_space(12.0);

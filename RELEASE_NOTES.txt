@@ -1,0 +1,1 @@
+The app now tells you when a new version is ready and can update itself.
