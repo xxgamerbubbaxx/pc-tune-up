@@ -1,0 +1,30 @@
+[package]
+name = "pc-tune-up"
+version = "2.1.0"
+edition = "2021"
+
+[[bin]]
+name = "PCTuneUp"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+winreg = "0.55"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+roxmltree = "0.20"
+ureq = { version = "2.12", default-features = false, features = ["native-tls", "gzip"] }
+native-tls = "0.2"
+rfd = { version = "0.15", default-features = false }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+demo = []   # testing only: reads news from local files
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
