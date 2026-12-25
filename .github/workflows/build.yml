@@ -34,8 +34,8 @@ jobs:
       - name: Build the tests
         run: |
           for a in x86_64 i686; do
-            cargo test --release --locked --no-run --target $a-pc-windows-gnu
-            cp "$(ls -t target/$a-pc-windows-gnu/release/deps/PCTuneUp-*.exe | head -1)" out/test-$a.exe
+            cargo test --release --locked --no-run --target $a-pc-windows-gnu --message-format=json > out/tests.json
+            cp "$(jq -r 'select(.executable != null) | .executable' out/tests.json)" out/test-$a.exe
           done
       - uses: actions/upload-artifact@v4
         with:
