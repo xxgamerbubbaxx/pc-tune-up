@@ -16,6 +16,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      RUST: 1.97.1   # raise this on purpose, not by surprise
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+      CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER: i686-w64-mingw32-gcc-posix
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -24,9 +28,9 @@ jobs:
         run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 nsis python3-pil
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu --target i686-pc-windows-gnu
-          rustup default stable
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix gcc-mingw-w64-i686-posix nsis python3-pil
+          rustup toolchain install $RUST --profile minimal --target x86_64-pc-windows-gnu --target i686-pc-windows-gnu
+          rustup default $RUST
       - run: sh build.sh
         env:
           BUILD64: cargo build --release --locked --target x86_64-pc-windows-gnu
@@ -53,23 +57,32 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/download-artifact@v4
-      - name: Tests, 64-bit and 32-bit
-        shell: bash
-        run: ./tests/test-x86_64.exe --test-threads=1 && ./tests/test-i686.exe --test-threads=1
       - name: Install and uninstall
         shell: pwsh
         run: |
           $dir = "$env:ProgramFiles\PC Tune-Up"
           Start-Process .\PC-Tune-Up\PC-Tune-Up-Setup.exe /S -Wait
           if (-not (Test-Path "$dir\PCTuneUp.exe")) { throw "It did not install" }
+          $app = Start-Process "$dir\PCTuneUp.exe" /undo -Wait -PassThru
+          if ($app.ExitCode -ne 0) { throw "The app did not start: $($app.ExitCode)" }
           Start-Process "$dir\Uninstall.exe" /S -Wait
           Start-Sleep 5
           if (Test-Path "$dir\PCTuneUp.exe") { throw "It did not uninstall" }
+      - name: Tests, 64-bit and 32-bit
+        shell: bash
+        run: ./tests/test-x86_64.exe --test-threads=1 && ./tests/test-i686.exe --test-threads=1
       # News sites can be down without anything being wrong here, so this only reports
       - name: Live news, Store apps and memory
         shell: bash
         continue-on-error: true
         run: ./tests/test-x86_64.exe --ignored --nocapture --test-threads=1
+
+      - name: Crash details
+        if: failure()
+        shell: pwsh
+        run: |
+          Start-Sleep 5
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
 
   release:
     needs: [build, test]
