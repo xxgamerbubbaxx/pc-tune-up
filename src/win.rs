@@ -1,6 +1,6 @@
 //! Everything that reads or changes Windows. The window itself is in main.rs.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::os::windows::{fs::MetadataExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -514,7 +514,7 @@ pub fn sweep_all(delete: bool) -> u64 {
 
 // ---------- Hardware ----------
 use windows_sys::core::GUID;
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, Power::PowerReadACValueIndex, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Power::PowerReadACValueIndex, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
 
 pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 pub fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
@@ -567,12 +567,6 @@ pub fn processes() -> Vec<Process> {
     }
     list
 }
-fn private_memory() -> HashMap<String, u64> {
-    let mut sums: HashMap<String, u64> = HashMap::new();
-    for p in processes() { if p.memory > 0 { *sums.entry(label(&p.exe)).or_default() += p.memory } }
-    sums
-}
-
 /// The accent color picked in Windows, in the shade it uses for light or dark mode
 pub fn accent(dark: bool) -> Option<[u8; 3]> {
     let v = reg::raw("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette").ok()??;
@@ -589,38 +583,6 @@ pub fn save_theme(n: usize) -> Res<()> {
 
 pub fn label(exe: &str) -> String {
     match exe.strip_suffix(".exe").unwrap_or(exe) { "svchost" => "Windows services".into(), n => n.into() }
-}
-pub fn top_memory(count: usize) -> Vec<(String, u64)> {
-    let mut sums = private_memory();
-    if sums.is_empty() { sums = working_sets() }
-    let mut v: Vec<_> = sums.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v.truncate(count);
-    v
-}
-/// Less exact, for when Windows will not give the numbers above
-fn working_sets() -> HashMap<String, u64> {
-    let mut sums: HashMap<String, u64> = HashMap::new();
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE { return sums }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(snap, &mut e) != 0;
-        while more {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, e.th32ProcessID);
-            if !h.is_null() {
-                let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-                if K32GetProcessMemoryInfo(h, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0 {
-                    *sums.entry(label(&narrow(&e.szExeFile))).or_default() += m.WorkingSetSize as u64;
-                }
-                CloseHandle(h);
-            }
-            more = Process32NextW(snap, &mut e) != 0;
-        }
-        CloseHandle(snap);
-    }
-    sums
 }
 /// Main monitor: refresh rate now, and the best it offers at this resolution
 pub fn refresh_rate() -> Option<(u32, u32)> {
@@ -813,7 +775,7 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         reader.join().unwrap();
 
-        assert!(memory().1 > 0 && !top_memory(5).is_empty());
+        assert!(memory().1 > 0);
         let _ = fs::remove_dir_all(data_dir());
     }
 
@@ -823,12 +785,5 @@ mod tests {
         let apps = installed_apps().unwrap();
         println!("{} Store apps", apps.len());
         assert!(!apps.is_empty());
-    }
-    #[test]
-    #[ignore = "needs real Windows"]
-    fn live_memory() {
-        let top = top_memory(5);
-        println!("{top:?}");
-        assert!(!private_memory().is_empty());
     }
 }

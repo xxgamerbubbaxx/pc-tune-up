@@ -1,5 +1,7 @@
 //! The Tasks page's numbers: what is running, what it uses, and what is safe to end.
 use crate::win::*;
+use eframe::egui::ColorImage;
+use std::path::Path;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -29,7 +31,7 @@ pub struct Tasks { pub list: Vec<Task>, pub total: Use, pub gpu: bool }
 
 /// What each process had used so far, to compare with next time
 #[derive(Default)]
-pub struct Before { at: Option<Instant>, used: HashMap<Pid, (i64, i64)>, gpu: Option<Gpu> }
+pub struct Before { at: Option<Instant>, used: HashMap<Pid, (i64, i64)>, paths: HashMap<Pid, Option<String>>, gpu: Option<Gpu> }
 
 pub fn read(before: &mut Before) -> Tasks {
     let look = |list: &[Process]| list.iter().map(|p| ((p.pid, p.started), (p.cpu, p.io))).collect::<HashMap<_, _>>();
@@ -44,10 +46,11 @@ pub fn read(before: &mut Before) -> Tasks {
     let list = processes();
     let now = Instant::now();
     let time = before.at.map_or(1.0, |t| (now - t).as_secs_f32().max(0.01));
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+    let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) }.max(1) as f32; // big CPUs have more than one group
     let gpu = before.gpu.as_ref().and_then(|g| g.read());
     let windows = open_windows();
     let me = std::process::id();
+    let mut paths = HashMap::new();
     let mut groups: HashMap<(String, bool), Task> = HashMap::new();
     let mut out = Tasks { gpu: gpu.is_some(), ..Default::default() };
     for p in &list {
@@ -58,7 +61,8 @@ pub fn read(before: &mut Before) -> Tasks {
             memory: p.memory, io: io as f32 / time,
             gpu: gpu.as_ref().and_then(|g| g.0.get(&p.pid)).copied().unwrap_or(0.0),
         };
-        let path = image_path(p.pid);
+        let path = before.paths.remove(&id).unwrap_or_else(|| image_path(p.pid));
+        paths.insert(id, path.clone());
         let system = p.service || path.as_ref().is_none_or(|p| part_of_windows(p));
         let t = groups.entry((p.exe.to_lowercase(), system)).or_insert_with(|| Task {
             name: path.as_ref().and_then(|p| description(p)).filter(|_| !p.exe.eq_ignore_ascii_case("svchost.exe")).unwrap_or_else(|| label(&p.exe)),
@@ -71,6 +75,7 @@ pub fn read(before: &mut Before) -> Tasks {
     }
     before.at = Some(now);
     before.used = look(&list);
+    before.paths = paths;
     out.total.cpu = out.total.cpu.min(100.0);
     out.total.gpu = gpu.map_or(0.0, |g| g.1);
     out.list = groups.into_values().map(|mut t| {
@@ -123,16 +128,21 @@ fn image_path(pid: u32) -> Option<String> {
     }
 }
 
-/// Processes with a window you can see
+/// Processes with a window of their own, which is what makes something an app rather than a background process
 fn open_windows() -> HashSet<u32> {
-    unsafe extern "system" fn each(w: HWND, out: LPARAM) -> BOOL {
-        let mut hidden = 0u32; // Store apps keep invisible windows that still count as visible
-        DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&mut hidden as *mut u32).cast(), 4);
-        if IsWindowVisible(w) != 0 && hidden == 0 && GetWindowTextLengthW(w) > 0 && GetWindow(w, GW_OWNER).is_null() && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0 {
-            let mut pid = 0;
-            GetWindowThreadProcessId(w, &mut pid);
-            (*(out as *mut HashSet<u32>)).insert(pid);
-        }
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        if IsWindowVisible(h) == 0 || GetWindowTextLengthW(h) == 0 || !GetWindow(h, GW_OWNER).is_null() || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 { return 1 }
+        let (mut class, mut hidden, mut pid) = ([0u16; 64], 0u32, 0);
+        GetClassNameW(h, class.as_mut_ptr(), 64);
+        let class = narrow(&class);
+        const INNER: &str = "Windows.UI.Core.CoreWindow";
+        let frame = class == "ApplicationFrameWindow"; // Store apps sit inside a window that Windows owns
+        if class == "Progman" { return 1 } // the desktop
+        // Store apps that were closed stay around as hidden windows
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&mut hidden as *mut u32).cast(), 4);
+        if (frame || class == INNER) && hidden != 0 { return 1 }
+        let owner = if frame { FindWindowExW(h, std::ptr::null_mut(), wide(INNER).as_ptr(), std::ptr::null()) } else { h };
+        if !owner.is_null() && GetWindowThreadProcessId(owner, &mut pid) != 0 { (*(out as *mut HashSet<u32>)).insert(pid); }
         1
     }
     let mut set = HashSet::new();
@@ -166,9 +176,31 @@ fn description(path: &str) -> Option<String> {
     d
 }
 
-pub const ICON: usize = 32;
-/// An app's own icon, as 32x32 RGBA
-pub fn icon(path: &str) -> Option<Vec<u8>> {
+const ICON: usize = 32;
+/// An app's own icon
+pub fn icon(path: &str) -> Option<ColorImage> { file_icon(path).or_else(|| store_icon(Path::new(path), ICON as i32)) }
+
+/// Store apps often keep their icon in a picture file next to the app instead
+fn store_icon(exe: &Path, px: i32) -> Option<ColorImage> {
+    let home = exe.ancestors().skip(1).take(3).find(|d| d.join("AppxManifest.xml").is_file())?;
+    let text = std::fs::read_to_string(home.join("AppxManifest.xml")).ok()?;
+    let logo = home.join(text.split_once("Square44x44Logo=")?.1.split(['"', '\'']).nth(1)?);
+    let stem = logo.file_stem()?.to_string_lossy().to_lowercase();
+    // The file is named for its size, like AppList.targetsize-32.png or AppList.scale-200.png
+    let size = |name: &str| -> Option<i32> {
+        let rest = name.to_lowercase().strip_prefix(&stem)?.strip_suffix(".png")?.to_string();
+        if rest.contains("contrast") { return None }
+        let after = |key: &str| rest.split_once(key).and_then(|x| x.1.split(|c: char| !c.is_ascii_digit()).next()?.parse::<i32>().ok());
+        Some(after("targetsize-").or_else(|| after("scale-").map(|s| s * 44 / 100)).unwrap_or(44))
+    };
+    let (_, file) = std::fs::read_dir(logo.parent()?).ok()?.flatten()
+        .filter_map(|f| Some((size(&f.file_name().to_string_lossy())?, f.path())))
+        .min_by_key(|(s, _)| if *s >= px { *s - px } else { 1000 + px - *s })?; // the smallest that is big enough
+    let i = eframe::icon_data::from_png_bytes(&std::fs::read(file).ok()?).ok()?;
+    Some(ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba))
+}
+
+fn file_icon(path: &str) -> Option<ColorImage> {
     unsafe {
         let (mut icon, mut id) = (std::ptr::null_mut(), 0);
         let n = PrivateExtractIconsW(wide(path).as_ptr(), 0, ICON as i32, ICON as i32, &mut icon, &mut id, 1, 0);
@@ -193,7 +225,7 @@ pub fn icon(path: &str) -> Option<Vec<u8>> {
             DeleteObject(info.hbmMask);
         }
         DestroyIcon(icon);
-        ok.then_some(px)
+        ok.then(|| ColorImage::from_rgba_unmultiplied([ICON; 2], &px))
     }
 }
 
@@ -309,6 +341,6 @@ mod tests {
         let t = read(&mut Before::default());
         println!("CPU {:.1}%, GPU counters: {}", t.total.cpu, t.gpu);
         for x in t.list.iter().take(12) { println!("{} ({}) {:?} {:?} {} KB", x.name, x.exe, x.group, x.safety, x.total.memory >> 10) }
-        assert!(icon("C:\\Windows\\explorer.exe").is_some_and(|p| p.chunks(4).any(|p| p[3] > 0)));
+        assert!(icon("C:\\Windows\\explorer.exe").is_some_and(|i| i.pixels.iter().any(|p| p.a() > 0)));
     }
 }

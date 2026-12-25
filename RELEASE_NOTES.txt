@@ -1,1 +1,2 @@
-New uninstaller on the Apps page: uninstall programs, then clean up the files and registry entries they leave behind. Files go to the Recycle Bin.
+New live Home page by flounder1911: a smooth RAM graph, CPU and graphics card temperatures, and your biggest apps.
+The Red and black theme has new crimson colors.

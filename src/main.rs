@@ -2,16 +2,18 @@
 //! PC Tune-Up: the window. Everything that changes Windows is in win.rs.
 mod win;
 mod news;
+mod monitor;
 mod tasks;
 mod uninstall;
 mod update;
 
 use win::*;
 use eframe::egui::{self, *};
+use monitor::{Heat, Live, Look, Monitor, GRAPH};
 use news::{News, Topic};
 use uninstall::{Kind, Left, Program};
 use tasks::{Group, Pid, Safety, Task, Tasks};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -20,20 +22,21 @@ use std::time::{Duration, Instant};
 const TITLE: &str = "PC Tune-Up";
 /// Colors from Windows 11, light and dark
 #[derive(Clone, Copy)]
-struct Pal { bg: Color32, bar: Color32, card: Color32, line: Color32, text: Color32, dim: Color32, accent: Color32, ink: Color32, good: Color32, good_bg: Color32, btn: Color32, btn_line: Color32, off: Color32, red: Color32, track: Color32 }
+struct Pal { bg: Color32, bar: Color32, card: Color32, line: Color32, text: Color32, dim: Color32, accent: Color32, tab: Color32, ink: Color32, good: Color32, good_bg: Color32, btn: Color32, btn_line: Color32, off: Color32, red: Color32, track: Color32 }
 const fn g(n: u8) -> Color32 { Color32::from_gray(n) }
-const DARK: Pal = Pal { bg: g(32), bar: g(26), card: g(43), line: g(56), text: g(255), dim: g(200), accent: Color32::from_rgb(76, 194, 255), ink: g(0),
+const DARK: Pal = Pal { bg: g(32), bar: g(26), card: g(43), line: g(56), text: g(255), dim: g(200), accent: Color32::from_rgb(76, 194, 255), tab: Color32::from_rgb(76, 194, 255), ink: g(0),
     good: Color32::from_rgb(108, 203, 95), good_bg: Color32::from_rgb(30, 58, 34), btn: g(58), btn_line: g(74), off: g(158), red: Color32::from_rgb(255, 153, 164), track: g(64) };
-const LIGHT: Pal = Pal { bg: g(243), bar: g(234), card: g(252), line: g(226), text: g(27), dim: g(92), accent: Color32::from_rgb(0, 95, 184), ink: g(255),
+const LIGHT: Pal = Pal { bg: g(243), bar: g(234), card: g(252), line: g(226), text: g(27), dim: g(92), accent: Color32::from_rgb(0, 95, 184), tab: Color32::from_rgb(0, 95, 184), ink: g(255),
     good: Color32::from_rgb(15, 115, 15), good_bg: Color32::from_rgb(223, 246, 221), btn: g(255), btn_line: g(208), off: g(110), red: Color32::from_rgb(196, 43, 28), track: g(222) };
 const fn c(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
-const NEON: Pal = Pal { bg: c(12, 7, 22), bar: c(7, 4, 14), card: c(24, 15, 42), line: c(70, 38, 122), text: c(245, 240, 255), dim: c(188, 172, 222), accent: c(196, 110, 255), ink: c(14, 4, 26),
+const NEON: Pal = Pal { bg: c(12, 7, 22), bar: c(7, 4, 14), card: c(24, 15, 42), line: c(70, 38, 122), text: c(245, 240, 255), dim: c(188, 172, 222), accent: c(196, 110, 255), tab: c(196, 110, 255), ink: c(14, 4, 26),
     good: c(64, 236, 224), good_bg: c(12, 58, 66), btn: c(42, 26, 74), btn_line: c(98, 56, 164), off: c(150, 130, 190), red: c(255, 134, 160), track: c(52, 34, 88) };
-const RED: Pal = Pal { bg: c(15, 11, 11), bar: c(8, 6, 6), card: c(27, 20, 20), line: c(66, 32, 32), text: c(250, 243, 242), dim: c(204, 182, 180), accent: c(255, 76, 70), ink: c(24, 3, 3),
-    good: c(126, 211, 137), good_bg: c(26, 54, 32), btn: c(50, 32, 32), btn_line: c(94, 48, 48), off: c(158, 128, 126), red: c(255, 184, 92), track: c(64, 42, 42) };
-const GOLD: Pal = Pal { bg: c(22, 25, 31), bar: c(16, 18, 23), card: c(32, 36, 44), line: c(48, 54, 65), text: c(238, 240, 244), dim: c(172, 179, 192), accent: c(247, 181, 56), ink: c(28, 22, 8),
+/// Near-black with one crimson accent, by flounder1911. Warnings are amber, so they do not blend in.
+const RED: Pal = Pal { bg: c(17, 17, 19), bar: c(11, 11, 13), card: c(26, 26, 29), line: c(42, 42, 46), text: g(255), dim: c(184, 184, 190), accent: c(222, 48, 71), tab: c(242, 86, 106), ink: g(255),
+    good: c(108, 203, 95), good_bg: c(26, 48, 30), btn: c(42, 42, 46), btn_line: c(62, 62, 68), off: c(140, 140, 148), red: c(255, 178, 36), track: c(46, 46, 51) };
+const GOLD: Pal = Pal { bg: c(22, 25, 31), bar: c(16, 18, 23), card: c(32, 36, 44), line: c(48, 54, 65), text: c(238, 240, 244), dim: c(172, 179, 192), accent: c(247, 181, 56), tab: c(247, 181, 56), ink: c(28, 22, 8),
     good: c(104, 211, 145), good_bg: c(28, 62, 45), btn: c(54, 60, 72), btn_line: c(76, 84, 100), off: c(140, 148, 163), red: c(255, 138, 128), track: c(58, 65, 78) };
-const GREEN: Pal = Pal { bg: c(8, 14, 10), bar: c(4, 8, 5), card: c(15, 25, 18), line: c(30, 62, 40), text: c(236, 250, 240), dim: c(166, 198, 176), accent: c(60, 224, 118), ink: c(2, 22, 9),
+const GREEN: Pal = Pal { bg: c(8, 14, 10), bar: c(4, 8, 5), card: c(15, 25, 18), line: c(30, 62, 40), text: c(236, 250, 240), dim: c(166, 198, 176), accent: c(60, 224, 118), tab: c(60, 224, 118), ink: c(2, 22, 9),
     good: c(120, 226, 240), good_bg: c(16, 54, 62), btn: c(26, 46, 33), btn_line: c(44, 88, 58), off: c(120, 156, 131), red: c(255, 146, 130), track: c(32, 56, 40) };
 /// Saved by number, so add new ones at the end
 const THEMES: [(&str, Option<&Pal>); 5] = [("Match Windows", None), ("Neon purple", Some(&NEON)), ("Red and black", Some(&RED)), ("Gold", Some(&GOLD)), ("Green", Some(&GREEN))];
@@ -49,7 +52,7 @@ fn match_windows(dark: bool) {
     let ink = if accent.intensity() > 0.42 { g(0) } else { g(255) };
     if let Ok(mut m) = MATCHED.lock() {
         // Kept for good, which is fine: it only changes when Windows' own colors do
-        if m.is_none_or(|p| p.accent != accent || p.bg != base.bg) { *m = Some(Box::leak(Box::new(Pal { accent, ink, ..*base }))) }
+        if m.is_none_or(|p| p.accent != accent || p.bg != base.bg) { *m = Some(Box::leak(Box::new(Pal { accent, tab: accent, ink, ..*base }))) }
     }
 }
 
@@ -70,7 +73,7 @@ enum Act {
     AskPoint, AskUndo, Undo, AskTemp, Temp, AskRemove(usize), Remove(usize),
     CheckUpdate, AskUpdate, Update, Open(String), AddGame, DropGame(String), LoadNews,
     AskEnd(String, &'static str, Vec<Pid>), End(String, Vec<Pid>), Theme(usize),
-    AskUninstall(Program), Uninstall(Program), Look, AskClean, Clean, Finish,
+    Go(Page), AskUninstall(Program), Uninstall(Program), Look, AskClean, Clean, Finish,
 }
 /// A program being uninstalled, and what it left behind once that is known
 struct Removing { program: Program, left: Option<Vec<Left>>, still: bool }
@@ -89,7 +92,7 @@ struct State {
 struct App {
     frames: u32, tweaks: Vec<Tweak>, page: Page, state: State,
     status: String, bad: bool, busy: bool, dialog: Option<Dialog>,
-    mem: (u64, u64), top: Vec<(String, u64)>, sampled: Option<Instant>, sampling: bool, trail: VecDeque<(Instant, f32)>,
+    monitor: Monitor, smooth: bool, mem: (u64, u64), sampled: Option<Instant>, sampling: bool,
     tasks: Tasks, before: tasks::Before, icons: HashMap<String, Option<TextureHandle>>, sort: Sort, up: bool, find: String,
     opened: HashSet<(String, bool)>, picked: Option<((String, bool), Option<Pid>)>,
     programs: Option<Vec<Program>>, removing: Option<Removing>, extras: bool, by_size: bool, wanted: String,
@@ -100,13 +103,13 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &Context) -> Self {
+    fn new(ctx: &Context, smooth: bool) -> Self {
         load_fonts(ctx);
         THEME.store(saved_theme().min(THEMES.len() - 1), Relaxed);
         let (tx, rx) = channel();
         let mut a = App {
             frames: 0, tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
-            dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None,
+            dialog: None, monitor: Monitor::start(), smooth, mem: (0, 0), sampled: None, sampling: false, temp: None,
             tasks: Tasks::default(), before: tasks::Before::default(), icons: HashMap::new(), sort: Sort::Memory, up: false, find: String::new(),
             opened: HashSet::new(), picked: None, programs: None, removing: None, extras: false, by_size: false, wanted: String::new(), apps: None, apps_failed: false,
             newest: None, news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
@@ -152,9 +155,9 @@ impl App {
         self.say(doing);
         self.spawn(work, |a, r| { a.busy = false; done(a, r); if !a.busy { a.refresh() } });
     }
-    fn add_icons(&mut self, icons: Vec<(String, Option<Vec<u8>>)>) {
+    fn add_icons(&mut self, icons: Vec<(String, Option<ColorImage>)>) {
         for (path, px) in icons {
-            let img = px.map(|px| self.ctx.load_texture(&path, ColorImage::from_rgba_unmultiplied([tasks::ICON; 2], &px), TextureOptions::LINEAR));
+            let img = px.map(|px| self.ctx.load_texture(&path, px, TextureOptions::LINEAR));
             self.icons.insert(path, img);
         }
     }
@@ -187,7 +190,7 @@ impl App {
     fn ask(&mut self, text: String, yes: Act) { self.dialog = Some(Dialog { text, yes: Some(yes), no: "Cancel" }) }
 
     fn act(&mut self, act: Act) {
-        if self.busy && !matches!(act, Act::Open(_) | Act::LoadNews) { return }
+        if self.busy && !matches!(act, Act::Open(_) | Act::LoadNews | Act::Go(_)) { return }
         let before = |a: &App, key: &str, what: &str| a.state.done.get(key).map(|w| format!("You {what} on {w}.\n\n")).unwrap_or_default();
         match act {
             Act::AskSafe | Act::AskFps => {
@@ -288,6 +291,7 @@ impl App {
                     Err(e) => a.oops(format!("Could not update: {e}.")),
                 });
             },
+            Act::Go(p) => self.go(p),
             Act::Theme(n) => {
                 THEME.store(n, Relaxed);
                 set_theme(&self.ctx);
@@ -372,21 +376,21 @@ impl App {
         let mut act = None;
         let free = !self.busy;
         head(ui, "Home", "See what is using your RAM, then start with the safe options.");
-        dashboard(ui, self.mem, &self.trail, &self.top);
+        dashboard(ui, &self.monitor.read());
+        if app_list(ui, &self.tasks.list, &self.icons, self.mem.1) { act = Some(Act::Go(Page::Tasks)) }
         if self.preset_row(ui, false, "Apply every safe option", "Lowers background use and clears old temp files", "Apply safe options") { act = Some(Act::AskSafe) }
         let last = |k| self.state.done.get(k).map_or(("Not done before".to_string(), false), |w| (format!("Last done {w}"), true));
-        let (s, d) = last(TEMP_KEY);
-        let (info, any) = match self.temp {
+        let (temp, any) = match self.temp {
             None => ("Checking...".into(), false),
             Some(n) if n < 1 << 20 => ("Nothing worth cleaning right now".into(), false),
             Some(n) => (format!("{} that has not been touched in 7 days", mb(n)), true),
         };
-        if row(ui, "Old temp files", Some(true), &info, &s, d, |ui| button(ui, "Clean up", false, free && any, 176.0)) { act = Some(Act::AskTemp) }
-        let (s, d) = last(RESTORE_KEY);
-        if row(ui, "Restore point", Some(true), "Lets Windows roll your whole PC back if something goes wrong", &s, d, |ui| button(ui, "Make one", false, free, 176.0)) { act = Some(Act::AskPoint) }
-        let undo = self.state.can_undo;
-        if row(ui, "Undo settings", Some(true), "Puts back every setting changed here", if undo { "Your original settings are saved" } else { "Nothing to undo yet" }, false,
-            |ui| button(ui, "Undo settings", false, free && undo, 176.0)) { act = Some(Act::AskUndo) }
+        let ((swept, a), (pointed, b), undo) = (last(TEMP_KEY), last(RESTORE_KEY), self.state.can_undo);
+        match tiles(ui, [
+            Tile { title: "Old temp files", info: &temp, status: &swept, done: a, label: "Clean up", enabled: free && any },
+            Tile { title: "Restore point", info: "Lets Windows roll your whole PC back if something goes wrong", status: &pointed, done: b, label: "Make one", enabled: free },
+            Tile { title: "Undo settings", info: "Puts back every setting changed here", status: if undo { "Your original settings are saved" } else { "Nothing to undo yet" }, done: false, label: "Undo settings", enabled: free && undo },
+        ]) { Some(0) => act = Some(Act::AskTemp), Some(1) => act = Some(Act::AskPoint), Some(_) => act = Some(Act::AskUndo), None => {} }
         let v = update::VERSION;
         let (info, s, d, label, next) = match &self.newest {
             None => (format!("You have version {v}"), "Checking...".into(), false, "Check now", Act::CheckUpdate),
@@ -404,7 +408,7 @@ impl App {
         let what = if fps { "gaming" } else { "safe" };
         let all = on == set.len();
         let s = if all { format!("All {on} {what} settings are already done") } else { format!("{on} of {} {what} settings already done", set.len()) };
-        row(ui, title, Some(!fps), info, &s, all, |ui| button(ui, label, true, !self.busy, 176.0))
+        option(ui, pal().accent, title, Some(!fps), info, &s, all, |ui| button(ui, label, true, !self.busy, 176.0))
     }
 
     fn tweak_rows(&self, ui: &mut Ui, safe: bool) -> Option<Act> {
@@ -602,7 +606,7 @@ impl App {
             if r.hovered() { ui.painter().rect_filled(rect, 0.0, pal().card); }
             let (x, a) = if right { (rect.right() - 8.0, Align2::RIGHT_CENTER) } else { (rect.left() + 8.0, Align2::LEFT_CENTER) };
             ui.painter().text(pos2(x, rect.top() + 14.0), a, big, FontId::proportional(16.0), pal().text);
-            ui.painter().text(pos2(x, rect.bottom() - 11.0), a, small, FontId::proportional(12.5), if on { pal().accent } else { pal().dim });
+            ui.painter().text(pos2(x, rect.bottom() - 11.0), a, small, FontId::proportional(12.5), if on { pal().tab } else { pal().dim });
             if on {
                 let (c, d) = (pos2(rect.center().x, rect.top() + 4.0), if up { -2.0 } else { 2.0 });
                 ui.painter().add(Shape::line(vec![c + vec2(-4.0, -d), c + vec2(0.0, d), c + vec2(4.0, -d)], Stroke::new(1.2_f32, pal().accent)));
@@ -668,7 +672,7 @@ impl App {
                 if part.is_none() {
                     let (word, fg, bg) = match t.safety {
                         Safety::Safe => ("Safe", pal().good, pal().good_bg),
-                        Safety::SaveFirst => ("Save first", pal().accent, pal().track),
+                        Safety::SaveFirst => ("Save first", pal().tab, pal().track),
                         Safety::Unsure => ("Not sure", pal().dim, pal().track),
                         Safety::Keep => ("Better not", pal().red, pal().track),
                         Safety::Protected => ("Protected", pal().off, Color32::TRANSPARENT),
@@ -790,37 +794,37 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.say("Still working. You can close this when it finishes.");
         }
-        // Live RAM numbers. The app list is only read while it is on screen.
-        if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
-            let every = Duration::from_secs(2);
-            if !self.sampling && self.sampled.is_none_or(|t| t.elapsed() >= every) {
+        let (away, focused) = ctx.input(|i| (i.viewport().minimized.unwrap_or(false), i.viewport().focused.unwrap_or(true)));
+        let home = self.page == Page::Home;
+        self.monitor.look(if away { Look::Away } else if home { Look::Home } else { Look::OtherPage });
+        // What is running, for Home and Tasks. It also notices when an uninstaller has finished.
+        if !away {
+            let every = Duration::from_secs(1);
+            let list = home || self.page == Page::Tasks;
+            if (list || self.removing.is_some()) && !self.sampling && self.sampled.is_none_or(|t| t.elapsed() >= every) {
                 self.sampling = true;
-                let home = self.page == Page::Home;
-                let before = (self.page == Page::Tasks).then(|| std::mem::take(&mut self.before));
+                let before = list.then(|| std::mem::take(&mut self.before));
                 let known: HashSet<String> = self.icons.keys().cloned().collect();
                 let leaving = self.removing.as_ref().filter(|x| x.left.is_none()).map(|x| x.program.clone());
-                self.spawn(move || (leaving.is_some_and(|p| !p.installed()), memory(), home.then(|| top_memory(5)), before.map(|mut b| {
+                self.spawn(move || (leaving.is_some_and(|p| !p.installed()), memory(), before.map(|mut b| {
                     let t = tasks::read(&mut b);
                     let paths: HashSet<String> = t.list.iter().filter_map(|t| t.path.clone()).filter(|p| !known.contains(p)).collect();
                     let icons: Vec<_> = paths.into_iter().map(|p| { let i = tasks::icon(&p); (p, i) }).collect();
                     (t, b, icons)
-                })), |a, (gone, m, t, k)| {
+                })), |a, (gone, m, k)| {
                     if gone && !a.busy && a.removing.as_ref().is_some_and(|x| x.left.is_none()) { a.act(Act::Look) }
                     if let Some((t, b, icons)) = k {
                         a.tasks = t;
                         a.before = b;
                         a.add_icons(icons);
                     }
-                    let now = Instant::now();
                     a.mem = m;
-                    if let Some(t) = t { a.top = t }
-                    if m.1 > 0 { a.trail.push_back((now, m.0 as f32 / m.1 as f32)) }
-                    while a.trail.front().is_some_and(|p| now - p.0 > GRAPH) { a.trail.pop_front(); }
-                    a.sampled = Some(now);
+                    a.sampled = Some(Instant::now());
                     a.sampling = false;
                 });
             }
-            ctx.request_repaint_after(every);
+            // The graph moves with the clock, so it stays smooth between readings. Slower when another window is in use, like a game.
+            ctx.request_repaint_after(if home && self.smooth { Duration::from_millis(if focused { 50 } else { 250 }) } else { every });
         }
 
         TopBottomPanel::bottom("status").frame(Frame::new().fill(pal().bar).inner_margin(Margin::symmetric(26, 9))).show_separator_line(false).show(ctx, |ui| {
@@ -945,7 +949,7 @@ fn nav(ui: &mut Ui, page: Page, text: &str, on: bool) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(wide + if roomy { 52.0 } else { 20.0 }, 52.0), Sense::click());
     r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, text));
     if r.hovered() { ui.painter().rect_filled(rect.shrink2(vec2(2.0, 7.0)), 5.0, pal().card); }
-    if roomy { icon(ui.painter(), page, rect.left_center() + vec2(22.0, 0.0), if on { pal().accent } else { pal().dim }) }
+    if roomy { icon(ui.painter(), page, rect.left_center() + vec2(22.0, 0.0), if on { pal().tab } else { pal().dim }) }
     ui.painter().galley(pos2(rect.left() + if roomy { 38.0 } else { 10.0 }, rect.center().y - g.size().y / 2.0), g, pal().text);
     let t = ui.ctx().animate_bool(r.id, on);
     if t > 0.0 { ui.painter().rect_filled(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 4.5), vec2(24.0 * t, 3.0)), 1.5, pal().accent); }
@@ -985,8 +989,8 @@ fn tag(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
 }
 
-fn card<R>(ui: &mut Ui, right: f32, left: impl FnOnce(&mut Ui), control: impl FnOnce(&mut Ui) -> R) -> R {
-    let r = Frame::new().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().line)).corner_radius(7).inner_margin(Margin::symmetric(18, 7)).show(ui, |ui| {
+fn card<R>(ui: &mut Ui, edge: Color32, right: f32, left: impl FnOnce(&mut Ui), control: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = Frame::new().fill(pal().card).stroke(Stroke::new(1.0_f32, edge)).corner_radius(8).inner_margin(Margin::symmetric(18, 9)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let w = ui.available_width() - right - 16.0;
             ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| { ui.set_width(w); ui.spacing_mut().item_spacing.y = 2.0; left(ui) });
@@ -1040,88 +1044,253 @@ fn theme_row(ui: &mut Ui) -> Option<Act> {
 
 /// One option: name, Safe or Your choice, what it does, whether it was done before, and a control
 fn row(ui: &mut Ui, title: &str, safe: Option<bool>, info: &str, status: &str, done: bool, control: impl FnOnce(&mut Ui) -> bool) -> bool {
-    card(ui, 176.0, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).font(bold(15.0)).color(pal().text));
-            match safe {
-                Some(true) => tag(ui, "Safe", pal().good, pal().good_bg),
-                Some(false) => tag(ui, "Your choice", pal().dim, pal().track),
-                None => {}
-            }
+    option(ui, pal().line, title, safe, info, status, done, control)
+}
+/// The same, with a border color of its own
+#[allow(clippy::too_many_arguments)]
+fn option(ui: &mut Ui, edge: Color32, title: &str, safe: Option<bool>, info: &str, status: &str, done: bool, control: impl FnOnce(&mut Ui) -> bool) -> bool {
+    card(ui, edge, 176.0, |ui| about(ui, title, safe, info, status, done), control)
+}
+fn about(ui: &mut Ui, title: &str, safe: Option<bool>, info: &str, status: &str, done: bool) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(title).font(bold(15.0)).color(pal().text));
+        match safe {
+            Some(true) => tag(ui, "Safe", pal().good, pal().good_bg),
+            Some(false) => tag(ui, "Your choice", pal().dim, pal().track),
+            None => {}
+        }
+    });
+    ui.label(RichText::new(info).size(13.0).color(pal().dim));
+    ui.horizontal(|ui| {
+        if done {
+            let (r, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+            let p = r.left_center();
+            ui.painter().add(Shape::line(vec![p + vec2(0.0, 1.0), p + vec2(4.0, 5.0), p + vec2(12.0, -4.0)], Stroke::new(2.0_f32, pal().good)));
+        }
+        ui.add(Label::new(RichText::new(status).size(13.0).color(if done { pal().good } else { pal().dim })).wrap());
+    });
+}
+
+const GAP: f32 = 12.0;
+/// Three equal boxes across the page
+fn thirds(area: Rect) -> [Rect; 3] {
+    let w = (area.width() - 2.0 * GAP) / 3.0;
+    [0.0, 1.0, 2.0].map(|i| Rect::from_min_size(area.min + vec2(i * (w + GAP), 0.0), vec2(w, area.height())))
+}
+
+struct Tile<'a> { title: &'a str, info: &'a str, status: &'a str, done: bool, label: &'a str, enabled: bool }
+/// Three smaller options side by side, all as tall as the one with the most text. Returns the one clicked.
+fn tiles(ui: &mut Ui, all: [Tile; 3]) -> Option<usize> {
+    let wide = thirds(ui.available_rect_before_wrap())[0].width() - 32.0;
+    let tall = |text: &str, w: f32| ui.painter().layout(text.into(), FontId::proportional(13.0), pal().dim, w).size().y;
+    let text = all.iter().map(|t| tall(t.info, wide) + tall(t.status, wide - if t.done { 20.0 } else { 0.0 })).fold(0.0, f32::max);
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), text + 100.0), Sense::hover());
+    let mut clicked = None;
+    for (i, (t, rect)) in all.iter().zip(thirds(area)).enumerate() {
+        ui.painter().rect(rect, 8.0, pal().card, Stroke::new(1.0_f32, pal().line), StrokeKind::Inside);
+        let inner = rect.shrink2(vec2(16.0, 12.0));
+        ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            about(ui, t.title, Some(true), t.info, t.status, t.done);
         });
-        ui.label(RichText::new(info).size(13.0).color(pal().dim));
-        ui.horizontal(|ui| {
-            if done {
-                let (r, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
-                let p = r.left_center();
-                ui.painter().add(Shape::line(vec![p + vec2(0.0, 1.0), p + vec2(4.0, 5.0), p + vec2(12.0, -4.0)], Stroke::new(2.0_f32, pal().good)));
-            }
-            ui.add(Label::new(RichText::new(status).size(13.0).color(if done { pal().good } else { pal().dim })).wrap());
+        ui.scope_builder(UiBuilder::new().max_rect(inner.with_min_y(inner.bottom() - 34.0)).layout(Layout::left_to_right(Align::Min)), |ui| {
+            if button(ui, t.label, false, t.enabled, 124.0) { clicked = Some(i) }
         });
-    }, control)
+    }
+    ui.advance_cursor_after_rect(area);
+    ui.add_space(8.0);
+    clicked
 }
 
 fn story(ui: &mut Ui, s: &news::Story) -> bool {
-    card(ui, 90.0, |ui| {
+    card(ui, pal().line, 90.0, |ui| {
         ui.label(RichText::new(&s.title).font(bold(15.0)).color(pal().text));
         ui.label(RichText::new(format!("{}  \u{2022}  {}", s.source, news::ago(s.when))).size(13.0).color(pal().dim));
     }, |ui| button(ui, if s.topic == Topic::Deals { "See deal" } else { "Read" }, false, true, 90.0))
 }
 
-const GRAPH: Duration = Duration::from_secs(180);
+const ICON: f32 = 20.0;
 
-/// RAM now, the last 3 minutes, and what is using it
-fn dashboard(ui: &mut Ui, (used, total): (u64, u64), trail: &VecDeque<(Instant, f32)>, top: &[(String, u64)]) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 286.0), Sense::hover());
+/// RAM now and over the last minute, plus CPU use and temperatures
+fn dashboard(ui: &mut Ui, live: &Live) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 300.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
-    p.rect(rect, 7.0, pal().card, Stroke::new(1.0_f32, pal().line), StrokeKind::Inside);
+    p.rect_filled(rect, 8.0, pal().card);
+    let (used, total) = live.ram;
     let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
     let share = if total > 0 { used as f32 / total as f32 } else { 0.0 };
-    let (left, small) = (rect.left() + 20.0, FontId::proportional(12.5));
+    let (left, small) = (rect.left() + 24.0, FontId::proportional(13.0));
 
-    let big = p.text(pos2(left, rect.top() + 14.0), Align2::LEFT_TOP, if total > 0 { format!("{:.0}%", share * 100.0) } else { "-".into() }, bold(40.0), pal().text);
-    p.text(pos2(big.right() + 12.0, big.center().y - 9.0), Align2::LEFT_CENTER, "RAM in use", bold(14.5), pal().text);
-    if total > 0 { p.text(pos2(big.right() + 12.0, big.center().y + 10.0), Align2::LEFT_CENTER, format!("{} of {}, {} free", gb(used), gb(total), gb(total - used)), FontId::proportional(13.5), pal().dim); }
+    p.text(pos2(left - 3.0, rect.top() + 55.0), Align2::LEFT_CENTER, if total > 0 { format!("{:.0}%", share * 100.0) } else { "-".into() }, bold(62.0), pal().text);
+    p.text(pos2(left, rect.top() + 106.0), Align2::LEFT_CENTER, "RAM in use", bold(14.5), pal().text);
+    if total > 0 { p.text(pos2(left, rect.top() + 126.0), Align2::LEFT_CENTER, format!("{} of {}, {} free", gb(used), gb(total), gb(total - used)), small.clone(), pal().dim); }
 
-    // Graph
-    let split = rect.left() + rect.width() * 0.57;
-    let area = Rect::from_min_max(pos2(left, rect.top() + 86.0), pos2(split - 48.0, rect.bottom() - 34.0));
-    for (f, name) in [(0.0, "0%"), (0.5, "50%"), (1.0, "100%")] {
-        let y = area.bottom() - area.height() * f;
-        p.hline(area.x_range(), y, Stroke::new(1.0_f32, pal().track));
-        p.text(pos2(area.right() + 6.0, y), Align2::LEFT_CENTER, name, small.clone(), pal().dim);
+    // CPU and temperatures, right to left with a thin line between them
+    let degrees = |t: Option<f32>| t.map(|t| if t >= 90.0 { (format!("{t:.0}\u{b0}C hot"), true) } else { (format!("{t:.0}\u{b0}C"), false) });
+    let (heat, name) = match live.heat { Some(Heat::Cpu(t)) => (Some(t), "CPU temp"), Some(Heat::Board(t)) => (Some(t), "PC temp"), None => (None, "CPU temp") };
+    let stats = [("GPU temp", degrees(live.gpu_heat)), (name, degrees(heat)), ("CPU", live.cpu.map(|c| (format!("{c:.0}%"), false)))];
+    let mut x = rect.right() - 24.0;
+    for (i, (name, value)) in stats.iter().enumerate() {
+        if i > 0 { p.vline(x - 20.0, rect.top() + 24.0..=rect.top() + 70.0, Stroke::new(1.0_f32, pal().line)); x -= 40.0 }
+        let a = p.text(pos2(x, rect.top() + 32.0), Align2::RIGHT_CENTER, name, small.clone(), pal().dim);
+        let b = match value {
+            Some((v, hot)) => p.text(pos2(x, rect.top() + 57.0), Align2::RIGHT_CENTER, v, bold(24.0), if *hot { pal().red } else { pal().text }),
+            None => p.text(pos2(x, rect.top() + 57.0), Align2::RIGHT_CENTER, "Not reported", small.clone(), pal().dim),
+        };
+        x -= a.width().max(b.width()).max(54.0); // so 9% and 10% take the same room
     }
-    p.text(area.left_bottom() + vec2(0.0, 7.0), Align2::LEFT_TOP, "3 minutes ago", small.clone(), pal().dim);
-    p.text(area.right_bottom() + vec2(0.0, 7.0), Align2::RIGHT_TOP, "Now", small, pal().dim);
-    if let Some(last) = trail.back() {
-        let pts: Vec<Pos2> = trail.iter().map(|(t, v)| pos2(area.right() - area.width() * ((last.0 - *t).as_secs_f32() / GRAPH.as_secs_f32()).min(1.0), area.bottom() - area.height() * v.clamp(0.0, 1.0))).collect();
+    r.widget_info(|| {
+        let said: Vec<_> = stats.iter().rev().map(|(n, v)| format!("{n} {}", v.as_ref().map_or("not reported", |v| &v.0))).collect();
+        WidgetInfo::labeled(WidgetType::Label, true, format!("RAM {:.0}%, {}", share * 100.0, said.join(", ")))
+    });
+
+    // Graph, from the left edge of the card to a strip on the right for the scale
+    let area = Rect::from_min_max(pos2(rect.left(), rect.top() + 152.0), pos2(rect.right() - 56.0, rect.bottom()));
+    let grid = Stroke::new(1.0_f32, pal().track);
+    for (f, name) in [(1.0, "100%"), (0.5, "50%")] {
+        let y = area.bottom() - area.height() * f;
+        p.hline(rect.x_range(), y, grid);
+        p.text(pos2(rect.right() - 14.0, y + 11.0), Align2::RIGHT_CENTER, name, small.clone(), pal().dim);
+    }
+    p.text(pos2(rect.right() - 14.0, area.bottom() - 13.0), Align2::RIGHT_CENTER, "0%", small.clone(), pal().dim);
+    // A line every 10 seconds that moves with time, so you can see it is live even when RAM use is steady
+    let past = chrono::Local::now().timestamp_millis().rem_euclid(10_000) as f32 / 1000.0;
+    for i in 0..6 {
+        let x = area.right() - area.width() * (past + i as f32 * 10.0) / GRAPH.as_secs_f32();
+        p.vline(x, area.y_range(), grid);
+    }
+    if let Some(&(_, last)) = live.trail.back() {
+        let now = Instant::now();
+        let at = |t: Instant, v: f32| pos2(area.right() - area.width() * ((now - t).as_secs_f32() / GRAPH.as_secs_f32()), area.bottom() - area.height() * v.clamp(0.0, 1.0));
+        let pts: Vec<Pos2> = live.trail.iter().map(|&(t, v)| at(t, v)).chain([at(now, last)]).collect();
         let mut fill = Mesh::default();
         for (i, q) in pts.iter().enumerate() {
-            fill.colored_vertex(*q, pal().accent.gamma_multiply(0.22));
+            fill.colored_vertex(*q, pal().accent.gamma_multiply(0.34));
             fill.colored_vertex(pos2(q.x, area.bottom()), pal().accent.gamma_multiply(0.05));
             if i > 0 { let n = i as u32 * 2; fill.add_triangle(n - 2, n - 1, n); fill.add_triangle(n - 1, n, n + 1); }
         }
-        p.add(Shape::mesh(fill));
         let end = pts[pts.len() - 1];
-        p.add(Shape::line(pts, Stroke::new(2.0_f32, pal().accent)));
+        let inside = p.with_clip_rect(area.expand2(vec2(0.0, 2.0)));
+        inside.add(Shape::mesh(fill));
+        inside.add(Shape::line(pts, Stroke::new(2.0_f32, pal().accent)));
         p.circle_filled(end, 4.0, pal().accent);
     }
-
-    // Biggest users, with bars compared to the largest one
-    let (x, right) = (split + 20.0, rect.right() - 20.0);
-    p.vline(split, rect.top() + 20.0..=rect.bottom() - 20.0, Stroke::new(1.0_f32, pal().line));
-    p.text(pos2(x, rect.top() + 28.0), Align2::LEFT_CENTER, "Using the most right now", bold(14.5), pal().text);
-    let most = top.first().map_or(1, |t| t.1.max(1)) as f32;
-    for (i, (name, bytes)) in top.iter().enumerate() {
-        let y = rect.top() + 58.0 + i as f32 * 44.0;
-        let value = p.text(pos2(right, y), Align2::RIGHT_CENTER, mb(*bytes), FontId::proportional(13.5), pal().dim);
-        let room = p.with_clip_rect(Rect::from_min_max(pos2(x, y - 12.0), pos2(value.left() - 8.0, y + 12.0)));
-        room.text(pos2(x, y), Align2::LEFT_CENTER, name, FontId::proportional(13.5), pal().text);
-        let bar = Rect::from_min_max(pos2(x, y + 14.0), pos2(right, y + 18.0));
-        p.rect_filled(bar, 2.0, pal().track);
-        p.rect_filled(bar.with_max_x(bar.left() + (bar.width() * *bytes as f32 / most).max(4.0)), 2.0, pal().accent);
-    }
+    p.text(pos2(left, area.bottom() - 13.0), Align2::LEFT_CENTER, "60 seconds ago", small.clone(), pal().dim);
+    p.text(pos2(area.right() - 8.0, area.bottom() - 13.0), Align2::RIGHT_CENTER, "Now", small, pal().dim);
+    p.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, pal().line), StrokeKind::Inside);
     ui.add_space(8.0);
+}
+
+type Icons = HashMap<String, Option<TextureHandle>>;
+
+/// Open apps and what they use, most RAM first: the top three large, then a list. Returns true when the way to the Tasks page is clicked.
+fn app_list(ui: &mut Ui, all: &[Task], icons: &Icons, total: u64) -> bool {
+    let (mut apps, others): (Vec<&Task>, Vec<&Task>) = all.iter().partition(|t| t.group == Group::Apps);
+    apps.sort_by(|a, b| b.total.memory.cmp(&a.total.memory).then_with(|| a.name.cmp(&b.name)));
+    let most = apps.first().map_or(1, |t| t.total.memory.max(1));
+    let total = total.max(1);
+    let (top, more) = apps.split_at(apps.len().min(3));
+    if !top.is_empty() {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
+        for (i, (r, rect)) in top.iter().zip(thirds(area)).enumerate() { top_app(ui, i, rect, r, icons, most, total) }
+        ui.add_space(8.0);
+    }
+    let mut clicked = false;
+    Frame::new().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().line)).corner_radius(8).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if all.is_empty() { ui.horizontal(|ui| { ui.add_space(12.0); note(ui, "Reading your apps...") }); return }
+        if !more.is_empty() {
+            section(ui, "Other apps", more, false);
+            for r in more { app_row(ui, r, icons, most, total) }
+            ui.add_space(6.0);
+            ui.painter().hline(ui.max_rect().expand(8.0).x_range(), ui.cursor().top(), Stroke::new(1.0_f32, pal().line));
+            ui.add_space(4.0);
+        }
+        clicked = section(ui, "Running in the background", &others, true);
+    });
+    ui.add_space(8.0);
+    clicked
+}
+
+fn full_name(row: &Task) -> String { if row.parts.len() > 1 { format!("{} ({})", row.name, row.parts.len()) } else { row.name.clone() } }
+fn read_out(row: &Task, total: u64) -> WidgetInfo {
+    WidgetInfo::labeled(WidgetType::Label, true, format!("{}, CPU {:.1}%, RAM {:.1}%, {}", row.name, row.total.cpu, row.total.memory as f64 / total as f64 * 100.0, megabytes(row.total.memory)))
+}
+fn app_icon(p: &Painter, row: &Task, icons: &Icons, spot: Rect) {
+    match row.path.as_ref().and_then(|p| icons.get(p)).and_then(|i| i.as_ref()) {
+        Some(i) => { p.image(i.id(), spot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+        None => { // a plain window
+            let (s, w) = (Stroke::new(1.2_f32, pal().off), spot.shrink2(vec2(2.0, 3.5)));
+            p.rect_stroke(w, 2.0, s, StrokeKind::Middle);
+            p.hline(w.x_range(), w.top() + 3.5, s);
+        }
+    }
+}
+
+/// One of the three biggest apps
+fn top_app(ui: &mut Ui, place: usize, rect: Rect, row: &Task, icons: &Icons, most: u64, total: u64) {
+    ui.interact(rect, ui.id().with(("top app", place)), Sense::hover()).widget_info(|| read_out(row, total));
+    if !ui.is_rect_visible(rect) { return }
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect(rect, 8.0, pal().card, Stroke::new(1.0_f32, pal().line), StrokeKind::Inside);
+    // The bar compares it with the biggest app. It follows the card's round corners.
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 4.0), pos2(rect.left() + (rect.width() * (row.total.memory as f64 / most as f64) as f32).max(8.0), rect.bottom()));
+    p.with_clip_rect(bar).rect_filled(rect, 8.0, pal().accent);
+    let inner = rect.shrink2(vec2(16.0, 0.0));
+    let spot = Rect::from_center_size(pos2(inner.left() + ICON / 2.0, rect.top() + 26.0), Vec2::splat(ICON));
+    app_icon(&p, row, icons, spot);
+    let name = p.layout_job(egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(inner.right() - spot.right() - 10.0), ..egui::text::LayoutJob::simple_singleline(full_name(row), bold(14.5), pal().text) });
+    p.galley(pos2(spot.right() + 10.0, spot.center().y - name.size().y / 2.0), name, pal().text);
+    p.text(pos2(inner.left(), rect.top() + 62.0), Align2::LEFT_CENTER, megabytes(row.total.memory), bold(26.0), pal().text);
+    let (y, small) = (rect.top() + 94.0, FontId::proportional(13.0));
+    p.text(pos2(inner.left(), y), Align2::LEFT_CENTER, format!("RAM {:.1}%", row.total.memory as f64 / total as f64 * 100.0), small.clone(), pal().dim);
+    p.text(pos2(inner.right(), y), Align2::RIGHT_CENTER, format!("CPU {:.1}%", row.total.cpu), small, pal().dim);
+}
+
+/// Right edges of the CPU, RAM % and RAM MB columns
+fn columns(rect: Rect) -> [f32; 3] { [rect.right() - 186.0, rect.right() - 106.0, rect.right() - 12.0] }
+
+fn section(ui: &mut Ui, name: &str, rows: &[&Task], link: bool) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), if link { Sense::click() } else { Sense::hover() });
+    let title = format!("{name} ({})", rows.len());
+    r.widget_info(|| WidgetInfo::labeled(if link { WidgetType::Button } else { WidgetType::Label }, true, &title));
+    if link && r.hovered() { ui.painter().rect_filled(rect, 5.0, pal().btn.lerp_to_gamma(pal().dim, 0.08)); }
+    let (p, y, small) = (ui.painter(), rect.center().y, FontId::proportional(12.5));
+    let t = p.text(pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, title, bold(14.5), pal().text);
+    let [cpu, share, ram] = columns(rect);
+    if link {
+        let c = pos2(t.right() + 14.0, y);
+        let pts = [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]; // leads to the Tasks page
+        p.add(Shape::line(pts.map(|v| c + v).to_vec(), Stroke::new(1.5_f32, pal().dim)));
+        p.text(pos2(cpu, y), Align2::RIGHT_CENTER, format!("{:.1}%", rows.iter().map(|r| r.total.cpu).sum::<f32>()), small.clone(), pal().dim);
+        p.text(pos2(ram, y), Align2::RIGHT_CENTER, megabytes(rows.iter().map(|r| r.total.memory).sum()), small, pal().dim);
+    } else {
+        for (x, name) in [(cpu, "CPU"), (share, "RAM %"), (ram, "RAM")] { p.text(pos2(x, y), Align2::RIGHT_CENTER, name, small.clone(), pal().dim); }
+    }
+    focus_ring(ui, &r, 6.0);
+    if link { r.on_hover_cursor(CursorIcon::PointingHand).clicked() } else { false }
+}
+
+fn app_row(ui: &mut Ui, row: &Task, icons: &Icons, most: u64, total: u64) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let share = row.total.memory as f64 / total as f64 * 100.0;
+    r.widget_info(|| read_out(row, total));
+    if !ui.is_rect_visible(rect) { return }
+    let p = ui.painter();
+    // The bar behind each app compares it with the biggest one
+    let bar = rect.shrink2(vec2(0.0, 2.0));
+    p.rect_filled(bar.with_max_x(bar.left() + (bar.width() * (row.total.memory as f64 / most as f64) as f32).max(3.0)), 4.0, pal().accent.gamma_multiply(0.24));
+    let (y, font) = (rect.center().y, FontId::proportional(13.5));
+    let spot = Rect::from_center_size(pos2(rect.left() + 12.0 + ICON / 2.0, y), Vec2::splat(ICON));
+    app_icon(p, row, icons, spot);
+    let [cpu, part, ram] = columns(rect);
+    p.with_clip_rect(rect.with_max_x(cpu - 60.0).intersect(ui.clip_rect())).text(pos2(spot.right() + 10.0, y), Align2::LEFT_CENTER, full_name(row), font.clone(), pal().text);
+    for (x, text) in [(cpu, format!("{:.1}%", row.total.cpu)), (part, format!("{share:.1}%")), (ram, megabytes(row.total.memory))] { p.text(pos2(x, y), Align2::RIGHT_CENTER, text, font.clone(), pal().text); }
+}
+/// Like "3,187 MB"
+fn megabytes(bytes: u64) -> String {
+    let n = bytes >> 20;
+    if n < 1000 { format!("{n} MB") } else { format!("{},{:03} MB", n / 1000, n % 1000) }
 }
 
 fn load_fonts(ctx: &Context) {
@@ -1177,14 +1346,14 @@ fn main() {
             // This way of drawing has no timer of its own, so nudge it to keep the RAM graph moving
             let c = ctx.clone();
             std::thread::spawn(move || loop { std::thread::sleep(Duration::from_secs(1)); c.request_repaint() });
-            App::new(&ctx)
+            App::new(&ctx, false) // redrawing the graph 20 times a second is too much work without a graphics card
         });
         if let Err(e) = run { error_box(&format!("PC Tune-Up could not open its window.\n\n{e}")) }
         return;
     }
     graphics::trying();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    if let Err(e) = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))) {
+    if let Err(e) = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, true))))) {
         if !restart_without_gpu() { error_box(&format!("PC Tune-Up could not open its window.\n\n{e}")) }
     }
 }
