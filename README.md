@@ -2,6 +2,8 @@
 
 A Windows 10 and 11 app that lowers background RAM use, sets your PC up for games, and shows PC news and deals. Written in Rust.
 
+![Home page, with the Red and black theme](screenshots/home-dark.png)
+
 ![Tasks page](screenshots/tasks.png)
 
 ## Install
@@ -18,13 +20,15 @@ It does not work on Windows 7 or 8, macOS or Linux.
 
 ## What it does
 
-- **Home:** live RAM graph, one button for every safe setting, restore point, temp file cleanup and undo
+- **Home:** live RAM graph, CPU use, CPU and graphics card temperature, your biggest apps, one button for every safe setting, restore point, temp file cleanup and undo
 - **Tasks:** see what uses your CPU and RAM, and end apps that are stuck
 - **Max FPS:** a gaming preset, monitor refresh rate check, graphics driver age, and fast graphics card per game
 - **Settings:** a switch for each tweak, and themes
 - **Startup:** choose which apps open with Windows
 - **Apps:** uninstall programs and clean up what they leave behind, and remove Windows extras like News or Copilot
 - **News:** PC headlines and deals, opened in your browser
+
+CPU temperature depends on the PC, because Windows has no standard way to read it. The app uses Intel's thermal driver (most Intel laptops) or the PC's own sensor, and shows "Not reported" when there is neither, like on many desktops.
 
 Options with no downside are marked **Safe**. The rest say **Your choice**. Each one shows if it was already done, and when.
 
