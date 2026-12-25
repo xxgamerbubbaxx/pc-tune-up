@@ -1,6 +1,8 @@
 //! PC news and deals from public RSS feeds. Only headlines and links; the story opens in the browser.
 use chrono::{DateTime, Local, Utc};
-use std::{io::Read, sync::Arc, time::Duration};
+use std::time::Duration;
+#[cfg(not(feature = "demo"))]
+use std::{io::Read, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Topic { Windows, Hardware, Games, Deals }
@@ -48,21 +50,29 @@ fn read(f: &Feed) -> Result<Vec<Story>, String> {
     Err(why)
 }
 
+fn fetch(f: &Feed, url: &str) -> Result<String, String> {
+    let _ = f;
+    #[cfg(feature = "demo")]
+    let url = &format!("demo/{}.xml", f.source);
+    download(url, 16 << 20, Duration::from_secs(25)).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Testing only: reads local files instead of the internet
 #[cfg(feature = "demo")]
-fn fetch(f: &Feed, _: &str) -> Result<String, String> {
-    std::fs::read_to_string(format!("C:\\feeds\\{}.xml", f.source)).map_err(|e| e.to_string())
+pub fn download(url: &str, _: u64, _: Duration) -> Result<Vec<u8>, String> {
+    std::fs::read(format!("C:\\feeds\\{}", url.rsplit('/').next().unwrap())).map_err(|e| e.to_string())
 }
 
 #[cfg(not(feature = "demo"))]
-fn fetch(_: &Feed, url: &str) -> Result<String, String> {
+pub fn download(url: &str, most: u64, time: Duration) -> Result<Vec<u8>, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).https_only(true)
-        .timeout(Duration::from_secs(25)).user_agent("PC-Tune-Up/2.2.1 (news reader)").build();
+        .timeout(time).user_agent(concat!("PC-Tune-Up/", env!("CARGO_PKG_VERSION"))).build();
     let reply = agent.get(url).call().map_err(|e| match e { ureq::Error::Status(n, _) => format!("error {n}"), _ => "no connection".into() })?;
-    let mut text = Vec::new();
-    // A download cut short still has whole stories in it
-    if reply.into_reader().take(16 << 20).read_to_end(&mut text).is_err() && text.is_empty() { return Err("the download stopped".into()) }
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    let mut data = Vec::new();
+    // A news download cut short still has whole stories in it. Updates are checked separately.
+    if reply.into_reader().take(most).read_to_end(&mut data).is_err() && data.is_empty() { return Err("the download stopped".into()) }
+    Ok(data)
 }
 
 /// Finds `tag` in `s`, skipping over CDATA, where feeds put whole web pages
@@ -185,4 +195,11 @@ mod tests {
     }
     #[test]
     fn broken_feed_is_an_error() { assert!(parse("<html><p>oops", &FEEDS[0]).is_err()) }
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_feeds() {
+        let n = load();
+        for f in FEEDS { println!("{}: {} stories", f.source, n.stories.iter().filter(|s| s.source == f.source).count()) }
+        assert!(n.failed.is_empty(), "failed: {:?}", n.failed);
+    }
 }

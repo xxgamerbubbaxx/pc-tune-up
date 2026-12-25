@@ -1,6 +1,7 @@
 Unicode true
 !include MUI2.nsh
 !include LogicLib.nsh
+!include FileFunc.nsh
 !include x64.nsh
 !include WinVer.nsh
 
@@ -10,13 +11,14 @@ Unicode true
 Name "${APP}"
 OutFile "out/PC-Tune-Up-Setup.exe"
 Var Use64
+Var Updating   ; 1 when the app started this to update itself
 RequestExecutionLevel admin
 SetCompressor lzma
-BrandingText "${APP} 2.2.1"
-VIProductVersion 2.2.1.0
+BrandingText "${APP} ${VERSION}"
+VIProductVersion ${VERSION}.0
 VIAddVersionKey ProductName "${APP}"
 VIAddVersionKey FileDescription "${APP} Setup"
-VIAddVersionKey FileVersion "2.2.1"
+VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey LegalCopyright ""
 
 !define MUI_ICON "out/app.ico"
@@ -53,6 +55,13 @@ Function .onInit
   ${EndIf}
   ; Ordinary 64-bit PCs, and ARM PCs on Windows 11, run the 64-bit version. Everything else runs the 32-bit one.
   StrCpy $Use64 0
+  StrCpy $Updating 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+  ${EndIf}
   ${If} ${IsNativeAMD64}
     StrCpy $Use64 1
   ${ElseIf} ${IsNativeARM64}
@@ -74,7 +83,22 @@ FunctionEnd
 Section "PC Tune-Up" SecApp
   SectionIn RO
   SetShellVarContext all
-  !insertmacro CloseApp
+  ${If} $Updating == 1
+    ; The app closes itself. Wait up to 20 seconds until its file can be replaced.
+    StrCpy $1 0
+    ${Do}
+      Sleep 250
+      IntOp $1 $1 + 1
+      ClearErrors
+      FileOpen $2 "$INSTDIR\PCTuneUp.exe" a
+      ${IfNot} ${Errors}
+        FileClose $2
+        ${ExitDo}
+      ${EndIf}
+    ${LoopUntil} $1 >= 80
+  ${Else}
+    !insertmacro CloseApp
+  ${EndIf}
   SetOutPath "$INSTDIR"
   ${If} $Use64 == 1
     File "/oname=PCTuneUp.exe" "out/PCTuneUp.exe"
@@ -84,7 +108,7 @@ Section "PC Tune-Up" SecApp
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "2.2.1"
+  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UKEY}" "DisplayIcon" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -96,8 +120,17 @@ SectionEnd
 
 Section "Desktop shortcut" SecDesk
   SetShellVarContext all
-  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\PCTuneUp.exe"
+  ; An update does not bring back a shortcut you deleted
+  ${If} $Updating != 1
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\PCTuneUp.exe"
+  ${EndIf}
 SectionEnd
+
+Function .onInstSuccess
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\PCTuneUp.exe"'
+  ${EndIf}
+FunctionEnd
 
 Function un.onInit
   ${If} ${RunningX64}
@@ -121,6 +154,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
   Delete "$INSTDIR\PCTuneUp.exe"
+  Delete "$INSTDIR\PC-Tune-Up-Update.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${UKEY}"

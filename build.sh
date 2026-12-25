@@ -3,6 +3,8 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p out
+# The version comes from Cargo.toml, and what's new from RELEASE_NOTES.txt
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 python3 - <<'E'
 from PIL import Image, ImageDraw
 import math
@@ -29,19 +31,20 @@ cat > out/app.manifest <<'E'
   <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware></windowsSettings></application>
 </assembly>
 E
-cat > out/app.rc <<'E'
+VC=$(echo "$V" | tr . ,)
+cat > out/app.rc <<E
 1 ICON "out/app.ico"
 1 24 "out/app.manifest"
 1 VERSIONINFO
-FILEVERSION 2,2,1,0
-PRODUCTVERSION 2,2,1,0
+FILEVERSION $VC,0
+PRODUCTVERSION $VC,0
 FILETYPE 0x1
 {
   BLOCK "StringFileInfo" { BLOCK "040904b0" {
     VALUE "FileDescription", "PC Tune-Up"
     VALUE "ProductName", "PC Tune-Up"
-    VALUE "FileVersion", "2.2.1"
-    VALUE "ProductVersion", "2.2.1"
+    VALUE "FileVersion", "$V"
+    VALUE "ProductVersion", "$V"
     VALUE "OriginalFilename", "PCTuneUp.exe"
   } }
   BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
@@ -54,4 +57,11 @@ ${BUILD64:-cargo build --release --target x86_64-pc-windows-gnu}
 ${BUILD32:-cargo build --release --target i686-pc-windows-gnu}
 cp target/x86_64-pc-windows-gnu/release/PCTuneUp.exe out/PCTuneUp.exe
 cp target/i686-pc-windows-gnu/release/PCTuneUp.exe out/PCTuneUp32.exe
-makensis -V2 -INPUTCHARSET UTF8 setup.nsi
+makensis -V2 -INPUTCHARSET UTF8 -DVERSION="$V" setup.nsi
+# What the app reads to see if there is an update. Publish it together with the installer.
+python3 - "$V" <<'E'
+import hashlib, json, sys
+sha = hashlib.sha256(open('out/PC-Tune-Up-Setup.exe', 'rb').read()).hexdigest()
+notes = open('RELEASE_NOTES.txt', encoding='utf-8').read().strip()
+json.dump({'version': sys.argv[1], 'sha256': sha, 'notes': notes}, open('out/update.json', 'w', encoding='utf-8'), indent=2)
+E

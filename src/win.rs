@@ -714,27 +714,30 @@ mod tests {
         assert_eq!(reg::get("HKCU:\\Evil", "x").unwrap(), None);
         assert_eq!(reg::text("HKCU:\\Control Panel\\Mouse", "MouseSpeed"), "7");
 
-        // Someone already on their own copy of Ultimate Performance keeps it
-        let own = "11111111-2222-3333-4444-555555555555";
-        reg::set(&format!("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\{own}"), "FriendlyName", &Val::S("Ultimate Performance".into())).unwrap();
-        power::activate(own).unwrap();
-        let plan = find("power plan");
-        assert!(plan.is_on());
-        plan.turn_on().unwrap();
-        assert_eq!(power::current().unwrap().unwrap(), own);
-        plan.turn_off().unwrap();
-        assert!(!plan.is_on() && power::current().unwrap().unwrap() == power::BALANCED);
-        backup::undo_all().unwrap();
-        assert_eq!(power::current().unwrap().unwrap(), own);
-        power::activate(power::BALANCED).unwrap();
+        // These need a pretend powercfg.exe, so they only run in the Wine test setup
+        if std::env::var("FAKE_POWERCFG").is_ok() {
+            // Someone already on their own copy of Ultimate Performance keeps it
+            let own = "11111111-2222-3333-4444-555555555555";
+            reg::set(&format!("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\{own}"), "FriendlyName", &Val::S("Ultimate Performance".into())).unwrap();
+            power::activate(own).unwrap();
+            let plan = find("power plan");
+            assert!(plan.is_on());
+            plan.turn_on().unwrap();
+            assert_eq!(power::current().unwrap().unwrap(), own);
+            plan.turn_off().unwrap();
+            assert!(!plan.is_on() && power::current().unwrap().unwrap() == power::BALANCED);
+            backup::undo_all().unwrap();
+            assert_eq!(power::current().unwrap().unwrap(), own);
+            power::activate(power::BALANCED).unwrap();
 
-        // Laptops where Windows hides the High performance plan
-        fs::write("C:\\hide", "").unwrap();
-        find("power plan").turn_on().unwrap();
-        assert!(find("power plan").is_on());
-        backup::undo_all().unwrap();
-        fs::remove_file("C:\\hide").unwrap();
-        assert_eq!(power::current().unwrap().unwrap(), power::BALANCED);
+            // Laptops where Windows hides the High performance plan
+            fs::write("C:\\hide", "").unwrap();
+            find("power plan").turn_on().unwrap();
+            assert!(find("power plan").is_on());
+            backup::undo_all().unwrap();
+            fs::remove_file("C:\\hide").unwrap();
+            assert_eq!(power::current().unwrap().unwrap(), power::BALANCED);
+        }
 
         dx::set("C:\\g\\a.exe", "GpuPreference", Some("2")).unwrap();
         assert_eq!(dx::games(), ["C:\\g\\a.exe"]);
@@ -774,5 +777,20 @@ mod tests {
 
         assert!(memory().1 > 0 && !top_memory(5).is_empty());
         let _ = fs::remove_dir_all(data_dir());
+    }
+
+    #[test]
+    #[ignore = "needs real Windows"]
+    fn live_store_apps() {
+        let apps = installed_apps().unwrap();
+        println!("{} Store apps", apps.len());
+        assert!(!apps.is_empty());
+    }
+    #[test]
+    #[ignore = "needs real Windows"]
+    fn live_memory() {
+        let top = top_memory(5);
+        println!("{top:?}");
+        assert!(!private_memory().is_empty());
     }
 }
