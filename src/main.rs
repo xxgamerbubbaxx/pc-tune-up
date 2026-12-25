@@ -2,33 +2,64 @@
 //! PC Tune-Up: the window. Everything that changes Windows is in win.rs.
 mod win;
 mod news;
+mod tasks;
 mod update;
 
 use win::*;
 use eframe::egui::{self, *};
 use news::{News, Topic};
+use tasks::{Group, Pid, Safety, Task, Tasks};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const TITLE: &str = "PC Tune-Up";
 /// Colors from Windows 11, light and dark
+#[derive(Clone, Copy)]
 struct Pal { bg: Color32, bar: Color32, card: Color32, line: Color32, text: Color32, dim: Color32, accent: Color32, ink: Color32, good: Color32, good_bg: Color32, btn: Color32, btn_line: Color32, off: Color32, red: Color32, track: Color32 }
 const fn g(n: u8) -> Color32 { Color32::from_gray(n) }
 const DARK: Pal = Pal { bg: g(32), bar: g(26), card: g(43), line: g(56), text: g(255), dim: g(200), accent: Color32::from_rgb(76, 194, 255), ink: g(0),
     good: Color32::from_rgb(108, 203, 95), good_bg: Color32::from_rgb(30, 58, 34), btn: g(58), btn_line: g(74), off: g(158), red: Color32::from_rgb(255, 153, 164), track: g(64) };
 const LIGHT: Pal = Pal { bg: g(243), bar: g(234), card: g(252), line: g(226), text: g(27), dim: g(92), accent: Color32::from_rgb(0, 95, 184), ink: g(255),
     good: Color32::from_rgb(15, 115, 15), good_bg: Color32::from_rgb(223, 246, 221), btn: g(255), btn_line: g(208), off: g(110), red: Color32::from_rgb(196, 43, 28), track: g(222) };
-static IS_DARK: AtomicBool = AtomicBool::new(true);
-fn pal() -> &'static Pal { if IS_DARK.load(Relaxed) { &DARK } else { &LIGHT } }
+const fn c(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
+const NEON: Pal = Pal { bg: c(12, 7, 22), bar: c(7, 4, 14), card: c(24, 15, 42), line: c(70, 38, 122), text: c(245, 240, 255), dim: c(188, 172, 222), accent: c(196, 110, 255), ink: c(14, 4, 26),
+    good: c(64, 236, 224), good_bg: c(12, 58, 66), btn: c(42, 26, 74), btn_line: c(98, 56, 164), off: c(150, 130, 190), red: c(255, 134, 160), track: c(52, 34, 88) };
+const RED: Pal = Pal { bg: c(15, 11, 11), bar: c(8, 6, 6), card: c(27, 20, 20), line: c(66, 32, 32), text: c(250, 243, 242), dim: c(204, 182, 180), accent: c(255, 76, 70), ink: c(24, 3, 3),
+    good: c(126, 211, 137), good_bg: c(26, 54, 32), btn: c(50, 32, 32), btn_line: c(94, 48, 48), off: c(158, 128, 126), red: c(255, 184, 92), track: c(64, 42, 42) };
+const GOLD: Pal = Pal { bg: c(22, 25, 31), bar: c(16, 18, 23), card: c(32, 36, 44), line: c(48, 54, 65), text: c(238, 240, 244), dim: c(172, 179, 192), accent: c(247, 181, 56), ink: c(28, 22, 8),
+    good: c(104, 211, 145), good_bg: c(28, 62, 45), btn: c(54, 60, 72), btn_line: c(76, 84, 100), off: c(140, 148, 163), red: c(255, 138, 128), track: c(58, 65, 78) };
+const GREEN: Pal = Pal { bg: c(8, 14, 10), bar: c(4, 8, 5), card: c(15, 25, 18), line: c(30, 62, 40), text: c(236, 250, 240), dim: c(166, 198, 176), accent: c(60, 224, 118), ink: c(2, 22, 9),
+    good: c(120, 226, 240), good_bg: c(16, 54, 62), btn: c(26, 46, 33), btn_line: c(44, 88, 58), off: c(120, 156, 131), red: c(255, 146, 130), track: c(32, 56, 40) };
+/// Saved by number, so add new ones at the end
+const THEMES: [(&str, Option<&Pal>); 5] = [("Match Windows", None), ("Neon purple", Some(&NEON)), ("Red and black", Some(&RED)), ("Gold", Some(&GOLD)), ("Green", Some(&GREEN))];
+static THEME: AtomicUsize = AtomicUsize::new(0);
+/// The Windows look with the accent color picked in Windows, once that is known
+static MATCHED: Mutex<Option<&'static Pal>> = Mutex::new(None);
+fn pal() -> &'static Pal {
+    THEMES[THEME.load(Relaxed)].1.or_else(|| MATCHED.lock().ok().and_then(|m| *m)).unwrap_or(&DARK)
+}
+fn match_windows(dark: bool) {
+    let base = if dark { &DARK } else { &LIGHT };
+    let accent = accent(dark).map_or(base.accent, |[r, g, b]| c(r, g, b));
+    let ink = if accent.intensity() > 0.42 { g(0) } else { g(255) };
+    if let Ok(mut m) = MATCHED.lock() {
+        // Kept for good, which is fine: it only changes when Windows' own colors do
+        if m.is_none_or(|p| p.accent != accent || p.bg != base.bg) { *m = Some(Box::leak(Box::new(Pal { accent, ink, ..*base }))) }
+    }
+}
 
 fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Home, Fps, Settings, Startup, Apps, News }
-const PAGES: [(Page, &str); 6] = [(Page::Home, "Home"), (Page::Fps, "Max FPS"), (Page::Settings, "Settings"),
+enum Page { Home, Tasks, Fps, Settings, Startup, Apps, News }
+const PAGES: [(Page, &str); 7] = [(Page::Home, "Home"), (Page::Tasks, "Tasks"), (Page::Fps, "Max FPS"), (Page::Settings, "Settings"),
     (Page::Startup, "Startup"), (Page::Apps, "Apps"), (Page::News, "News")];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sort { Name, Cpu, Memory, Io, Gpu }
 
 /// What a click asks for. Collected while drawing, then carried out.
 #[derive(Clone)]
@@ -36,6 +67,7 @@ enum Act {
     AskSafe, AskFps, Apply { fps: bool, point: bool }, Tweak(usize, bool), Startup(usize, bool),
     AskPoint, AskUndo, Undo, AskTemp, Temp, AskRemove(usize), Remove(usize),
     CheckUpdate, AskUpdate, Update, Open(String), AddGame, DropGame(String), LoadNews,
+    AskEnd(String, &'static str, Vec<Pid>), End(String, Vec<Pid>), Theme(usize),
 }
 struct Dialog { text: String, yes: Option<Act>, no: &'static str }
 
@@ -52,6 +84,8 @@ struct App {
     frames: u32, tweaks: Vec<Tweak>, page: Page, state: State,
     status: String, bad: bool, busy: bool, dialog: Option<Dialog>,
     mem: (u64, u64), top: Vec<(String, u64)>, sampled: Option<Instant>, sampling: bool, trail: VecDeque<(Instant, f32)>,
+    tasks: Tasks, before: tasks::Before, icons: HashMap<String, Option<TextureHandle>>, sort: Sort, up: bool, find: String,
+    opened: HashSet<(String, bool)>, picked: Option<((String, bool), Option<Pid>)>,
     temp: Option<u64>, apps: Option<HashSet<String>>, apps_failed: bool,
     newest: Option<Result<Option<update::Update>, String>>, // None while checking
     news: Option<News>, news_loading: bool, deals: bool, topic: Option<Topic>, search: String,
@@ -61,10 +95,13 @@ struct App {
 impl App {
     fn new(ctx: &Context) -> Self {
         load_fonts(ctx);
+        THEME.store(saved_theme().min(THEMES.len() - 1), Relaxed);
         let (tx, rx) = channel();
         let mut a = App {
             frames: 0, tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
-            dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None, apps: None, apps_failed: false,
+            dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None,
+            tasks: Tasks::default(), before: tasks::Before::default(), icons: HashMap::new(), sort: Sort::Memory, up: false, find: String::new(),
+            opened: HashSet::new(), picked: None, apps: None, apps_failed: false,
             newest: None, news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
         };
         if different_user() {
@@ -112,6 +149,7 @@ impl App {
 
     fn go(&mut self, page: Page) {
         self.page = page;
+        self.sampled = None; // new numbers straight away
         self.refresh();
         if page == Page::Apps && self.apps.is_none() && !self.busy {
             self.work("Looking for installed apps...", installed_apps, |a, r| match r {
@@ -228,6 +266,17 @@ impl App {
                     Err(e) => a.oops(format!("Could not update: {e}.")),
                 });
             },
+            Act::Theme(n) => {
+                THEME.store(n, Relaxed);
+                set_theme(&self.ctx);
+                match save_theme(n) { Ok(()) => self.say(format!("Theme: {}.", THEMES[n].0)), Err(e) => self.oops(format!("Could not save the theme: {e}")) }
+            }
+            Act::AskEnd(name, why, ids) => self.ask(format!("End {name}?\n\n{why}\n\nIt closes right away, and anything not saved in it is lost."), Act::End(name, ids)),
+            Act::End(name, ids) => self.work(&format!("Ending {name}..."), move || tasks::end(&ids), move |a, r| {
+                match r { Ok(()) => a.say(format!("{name} ended.")), Err(e) => a.oops(format!("Could not end {name}: {e}.")) }
+                a.picked = None;
+                a.sampled = None;
+            }),
             Act::Open(url) => if let Err(e) = open(&url) { self.oops(format!("Could not open {url}: {e}")) },
             Act::AddGame => self.work("Choose the game's .exe file.", || Ok(rfd::FileDialog::new().set_title("Choose a game").add_filter("Games", &["exe"]).pick_file()), |a, r| {
                 let Ok(Some(p)) = r else { a.say("Ready."); return };
@@ -381,6 +430,164 @@ impl App {
         act
     }
 
+    /// Laid out like Windows' own Task Manager, plus a column that says what is safe to end
+    fn tasks(&mut self, ui: &mut Ui) -> Option<Act> {
+        let mut act = None;
+        let picked = self.picked.clone().and_then(|(key, one)| {
+            let t = self.tasks.list.iter().find(|t| t.key() == key)?;
+            Some((t.name.clone(), t.safety, t.why, match one { Some(id) => vec![t.parts.iter().find(|p| p.0 == id)?.0], None => t.ids() }))
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Tasks").font(bold(26.0)).color(pal().text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can = picked.as_ref().is_some_and(|p| p.1 != Safety::Protected);
+                if button(ui, "End task", can, can && !self.busy, 100.0) { act = picked.clone().map(|(n, _, why, ids)| Act::AskEnd(n, why, ids)) }
+                ui.add_sized([ui.available_width().min(260.0), 34.0], TextEdit::singleline(&mut self.find).hint_text(RichText::new("Search by name or PID").color(pal().dim)).vertical_align(Align::Center).margin(Margin::symmetric(10, 6)))
+                    .widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Search tasks"));
+            });
+        });
+        let hint = picked.as_ref().map_or("Click a task to see if it is safe to end.".into(), |p| format!("{}: {}", p.0, p.2));
+        ui.add(Label::new(RichText::new(hint).size(13.0).color(pal().dim)).truncate());
+        ui.add_space(6.0);
+        if self.tasks.list.is_empty() { note(ui, "Loading..."); return act }
+
+        // Columns, from the right
+        let width = ui.available_width() - 12.0;
+        let mut cols = vec![(Sort::Cpu, 72.0), (Sort::Memory, 88.0), (Sort::Io, 92.0)];
+        if self.tasks.gpu { cols.push((Sort::Gpu, 64.0)) }
+        let numbers: f32 = cols.iter().map(|c| c.1).sum();
+        let safe_w = 116.0;
+        let name_w = width - numbers - safe_w;
+        let total = self.tasks.total;
+        let ram = if self.mem.1 > 0 { self.mem.0 as f32 / self.mem.1 as f32 * 100.0 } else { 0.0 };
+
+        let (head, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
+        let heading = |ui: &mut Ui, rect: Rect, s: Sort, big: String, small: &str, right: bool, on: bool, up: bool| {
+            let r = ui.interact(rect, ui.id().with(small), Sense::click());
+            r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, format!("Sort by {small}")));
+            if r.hovered() { ui.painter().rect_filled(rect, 0.0, pal().card); }
+            let (x, a) = if right { (rect.right() - 8.0, Align2::RIGHT_CENTER) } else { (rect.left() + 8.0, Align2::LEFT_CENTER) };
+            ui.painter().text(pos2(x, rect.top() + 14.0), a, big, FontId::proportional(16.0), pal().text);
+            ui.painter().text(pos2(x, rect.bottom() - 11.0), a, small, FontId::proportional(12.5), if on { pal().accent } else { pal().dim });
+            if on {
+                let (c, d) = (pos2(rect.center().x, rect.top() + 4.0), if up { -2.0 } else { 2.0 });
+                ui.painter().add(Shape::line(vec![c + vec2(-4.0, -d), c + vec2(0.0, d), c + vec2(4.0, -d)], Stroke::new(1.2_f32, pal().accent)));
+            }
+            focus_ring(ui, &r, 2.0);
+            let _ = s;
+            r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+        };
+        let mut pick = None;
+        if heading(ui, Rect::from_min_size(head.min, vec2(name_w, 46.0)), Sort::Name, String::new(), "Name", false, self.sort == Sort::Name, self.up) { pick = Some(Sort::Name) }
+        ui.painter().text(pos2(head.left() + name_w + 8.0, head.bottom() - 11.0), Align2::LEFT_CENTER, "Safe to end?", FontId::proportional(12.5), pal().dim);
+        let mut x = head.left() + name_w + safe_w;
+        for &(s, w) in &cols {
+            let (big, small) = match s {
+                Sort::Cpu => (format!("{:.0}%", total.cpu), "CPU"),
+                Sort::Memory => (format!("{ram:.0}%"), "Memory"),
+                Sort::Io => (rate(total.io), "Read/write"),
+                _ => (format!("{:.0}%", total.gpu), "GPU"),
+            };
+            if heading(ui, Rect::from_min_size(pos2(x, head.top()), vec2(w, 46.0)), s, big, small, true, self.sort == s, self.up) { pick = Some(s) }
+            x += w;
+        }
+        if let Some(s) = pick { if self.sort == s { self.up = !self.up } else { self.sort = s; self.up = s == Sort::Name } }
+        ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, pal().line));
+
+        let words = self.find.to_lowercase();
+        let mut list: Vec<&Task> = self.tasks.list.iter().filter(|t| t.name.to_lowercase().contains(&words) || t.exe.to_lowercase().contains(&words) || t.parts.iter().any(|p| p.0.0.to_string() == words)).collect();
+        let (sort, up) = (self.sort, self.up);
+        list.sort_by(|a, b| {
+            let name = || a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.exe.cmp(&b.exe));
+            let o = match sort {
+                Sort::Name => name(), Sort::Cpu => a.total.cpu.total_cmp(&b.total.cpu), Sort::Memory => a.total.memory.cmp(&b.total.memory),
+                Sort::Io => a.total.io.total_cmp(&b.total.io), Sort::Gpu => a.total.gpu.total_cmp(&b.total.gpu),
+            };
+            a.group.cmp(&b.group).then(if up { o } else { o.reverse() }).then_with(name)
+        });
+        let (mut flip, mut choose) = (None, None);
+        ScrollArea::vertical().id_salt("tasks").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let line = |ui: &mut Ui, t: &Task, part: Option<&(Pid, tasks::Use)>, icons: &HashMap<String, Option<TextureHandle>>, opened: bool, on: bool| -> (bool, bool) {
+                let (rect, r) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+                if !ui.is_rect_visible(rect) { return (false, false) }
+                let title = match part { Some(p) => format!("{}  (PID {})", t.exe, p.0.0), None if t.parts.len() > 1 => format!("{} ({})", t.name, t.parts.len()), None => t.name.clone() };
+                r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, &title));
+                let p = ui.painter();
+                if on { p.rect_filled(rect, 3.0, pal().accent.gamma_multiply(0.22)); } else if r.hovered() { p.rect_filled(rect, 3.0, pal().card); }
+                let (y, left) = (rect.center().y, rect.left());
+                if part.is_none() && t.parts.len() > 1 {
+                    let c = pos2(left + 13.0, y);
+                    let pts = if opened { [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)] } else { [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)] };
+                    p.add(Shape::line(pts.iter().map(|v| c + *v).collect(), Stroke::new(1.3_f32, pal().text)));
+                }
+                let indent = if part.is_some() { 60.0 } else { 52.0 };
+                if part.is_none() {
+                    let spot = Rect::from_center_size(pos2(left + 36.0, y), vec2(17.0, 17.0));
+                    match t.path.as_ref().and_then(|p| icons.get(p)).and_then(|i| i.as_ref()) {
+                        Some(tex) => { p.image(tex.id(), spot, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
+                        None => { p.rect(spot.shrink(1.5), 2.0, pal().track, Stroke::new(1.0_f32, pal().off), StrokeKind::Inside); }
+                    }
+                }
+                let names = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(left + name_w - 6.0, rect.bottom())).intersect(p.clip_rect()));
+                names.text(pos2(left + indent, y), Align2::LEFT_CENTER, &title, FontId::proportional(13.5), if part.is_some() { pal().dim } else { pal().text });
+                if part.is_none() {
+                    let (word, fg, bg) = match t.safety {
+                        Safety::Safe => ("Safe", pal().good, pal().good_bg),
+                        Safety::SaveFirst => ("Save first", pal().accent, pal().track),
+                        Safety::Unsure => ("Not sure", pal().dim, pal().track),
+                        Safety::Keep => ("Better not", pal().red, pal().track),
+                        Safety::Protected => ("Protected", pal().off, Color32::TRANSPARENT),
+                    };
+                    let g = p.layout_no_wrap(word.into(), bold(11.5), fg);
+                    let pill = Rect::from_min_size(pos2(left + name_w + 6.0, y - 9.5), vec2(g.size().x + 16.0, 19.0));
+                    p.rect_filled(pill, 9.0, bg);
+                    p.galley(pill.center() - g.size() / 2.0, g, fg);
+                }
+                let u = part.map_or(t.total, |p| p.1);
+                let mut x = left + name_w + safe_w;
+                for &(s, w) in &cols {
+                    // The more it uses, the stronger the color
+                    let (text, heat) = match s {
+                        Sort::Cpu => (format!("{:.1}%", u.cpu), u.cpu / 25.0),
+                        Sort::Memory => (format!("{:.1} MB", u.memory as f64 / 1048576.0), u.memory as f32 / 1.5e9),
+                        Sort::Io => (rate(u.io), u.io / 2e7),
+                        _ => (format!("{:.1}%", u.gpu), u.gpu / 50.0),
+                    };
+                    let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(w - 1.0, 28.0));
+                    p.rect_filled(cell, 0.0, pal().accent.gamma_multiply(0.09 + 0.38 * heat.clamp(0.0, 1.0).sqrt()));
+                    p.text(pos2(cell.right() - 7.0, y), Align2::RIGHT_CENTER, text, FontId::proportional(13.0), pal().text);
+                    x += w;
+                }
+                focus_ring(ui, &r, 3.0);
+                let arrow = r.interact_pointer_pos().is_some_and(|q| q.x < left + 26.0);
+                (r.clicked(), r.double_clicked() || r.clicked() && arrow)
+            };
+            for (group, title) in [(Group::Apps, "Apps"), (Group::Background, "Background processes"), (Group::Windows, "Windows processes")] {
+                let these: Vec<_> = list.iter().filter(|t| t.group == group).collect();
+                if these.is_empty() { continue }
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
+                ui.painter().text(pos2(rect.left() + 8.0, rect.center().y + 2.0), Align2::LEFT_CENTER, format!("{title} ({})", these.len()), FontId::proportional(16.0), pal().text);
+                for t in these {
+                    let key = t.key();
+                    let open = t.parts.len() > 1 && self.opened.contains(&key);
+                    let on = self.picked.as_ref().is_some_and(|p| p.0 == key && p.1.is_none());
+                    let (hit, toggle) = line(ui, t, None, &self.icons, open, on);
+                    if hit { choose = Some((key.clone(), None)) }
+                    if toggle && t.parts.len() > 1 { flip = Some(key.clone()) }
+                    if open { for part in &t.parts {
+                        let on = self.picked.as_ref().is_some_and(|p| p.0 == key && p.1 == Some(part.0));
+                        if line(ui, t, Some(part), &self.icons, false, on).0 { choose = Some((key.clone(), Some(part.0))) }
+                    } }
+                }
+            }
+            if list.is_empty() { ui.add_space(12.0); note(ui, "Nothing matches your search.") }
+        });
+        if choose.is_some() { self.picked = choose }
+        if let Some(k) = flip { if !self.opened.remove(&k) { self.opened.insert(k); } }
+        act
+    }
+
     fn news(&mut self, ui: &mut Ui) -> Option<Act> {
         let mut act = None;
         head(ui, "News and deals", if self.deals { "PC deals from the last 14 days. Prices change fast, so check the store before you buy." }
@@ -455,7 +662,22 @@ impl App {
             if !self.sampling && self.sampled.is_none_or(|t| t.elapsed() >= every) {
                 self.sampling = true;
                 let home = self.page == Page::Home;
-                self.spawn(move || (memory(), home.then(|| top_memory(5))), |a, (m, t)| {
+                let before = (self.page == Page::Tasks).then(|| std::mem::take(&mut self.before));
+                let known: HashSet<String> = self.icons.keys().cloned().collect();
+                self.spawn(move || (memory(), home.then(|| top_memory(5)), before.map(|mut b| {
+                    let t = tasks::read(&mut b);
+                    let paths: HashSet<String> = t.list.iter().filter_map(|t| t.path.clone()).filter(|p| !known.contains(p)).collect();
+                    let icons: Vec<_> = paths.into_iter().map(|p| { let i = tasks::icon(&p); (p, i) }).collect();
+                    (t, b, icons)
+                })), |a, (m, t, k)| {
+                    if let Some((t, b, icons)) = k {
+                        a.tasks = t;
+                        a.before = b;
+                        for (path, px) in icons {
+                            let img = px.map(|px| a.ctx.load_texture(&path, ColorImage::from_rgba_unmultiplied([tasks::ICON; 2], &px), TextureOptions::LINEAR));
+                            a.icons.insert(path, img);
+                        }
+                    }
                     let now = Instant::now();
                     a.mem = m;
                     if let Some(t) = t { a.top = t }
@@ -485,8 +707,10 @@ impl App {
             });
         });
         CentralPanel::default().frame(Frame::new().fill(pal().bg)).show(ctx, |ui| {
-            ScrollArea::vertical().id_salt((self.page as usize, self.deals)).auto_shrink(false).show(ui, |ui| {
+            // Tasks scrolls its own list, so the column names stay in view
+            ScrollArea::new([false, self.page != Page::Tasks]).id_salt((self.page as usize, self.deals)).auto_shrink(false).show(ui, |ui| {
                 // On a big window the page stays readable in the middle, like Windows Settings
+                let tall = ui.available_height() - 32.0;
                 let side = ((ui.available_width() - 1100.0) / 2.0).max(26.0);
                 ui.add_space(20.0);
                 ui.horizontal_top(|ui| {
@@ -495,10 +719,12 @@ impl App {
                     ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     ui.set_width(ui.available_width() - side);
+                    if self.page == Page::Tasks { ui.set_max_height(tall) }
                     let clicked = match self.page {
                         Page::Home => self.home(ui),
+                        Page::Tasks => self.tasks(ui),
                         Page::Fps => self.fps(ui),
-                        Page::Settings => { head(ui, "Settings", "Switch on what you want. Switching one off puts it back."); self.tweak_rows(ui, true) }
+                        Page::Settings => { head(ui, "Settings", "Switch on what you want. Switching one off puts it back."); let theme = theme_row(ui); self.tweak_rows(ui, true).or(theme) }
                         Page::Startup => self.startup(ui),
                         Page::Apps => self.apps(ui),
                         Page::News => self.news(ui),
@@ -582,11 +808,12 @@ fn nav(ui: &mut Ui, page: Page, text: &str, on: bool) -> bool {
     let g = ui.painter().layout_no_wrap(text.into(), if on { bold(14.5) } else { FontId::proportional(14.5) }, if on { pal().text } else { pal().dim });
     // Sized for the bold text, so the menu does not shift when the page changes
     let wide = ui.painter().layout_no_wrap(text.into(), bold(14.5), pal().text).size().x;
-    let (rect, r) = ui.allocate_exact_size(vec2(wide + 56.0, 52.0), Sense::click());
+    let roomy = ui.ctx().content_rect().width() > 900.0; // without icons, seven pages also fit a small window
+    let (rect, r) = ui.allocate_exact_size(vec2(wide + if roomy { 52.0 } else { 20.0 }, 52.0), Sense::click());
     r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, text));
     if r.hovered() { ui.painter().rect_filled(rect.shrink2(vec2(2.0, 7.0)), 5.0, pal().card); }
-    icon(ui.painter(), page, rect.left_center() + vec2(24.0, 0.0), if on { pal().accent } else { pal().dim });
-    ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, pal().text);
+    if roomy { icon(ui.painter(), page, rect.left_center() + vec2(22.0, 0.0), if on { pal().accent } else { pal().dim }) }
+    ui.painter().galley(pos2(rect.left() + if roomy { 38.0 } else { 10.0 }, rect.center().y - g.size().y / 2.0), g, pal().text);
     let t = ui.ctx().animate_bool(r.id, on);
     if t > 0.0 { ui.painter().rect_filled(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 4.5), vec2(24.0 * t, 3.0)), 1.5, pal().accent); }
     focus_ring(ui, &r, 6.0);
@@ -600,6 +827,7 @@ fn icon(p: &Painter, page: Page, c: Pos2, color: Color32) {
     let arc = |r: f32, from: f32, to: f32| { p.add(Shape::line((0..=24).map(|i| { let a = (from + (to - from) * i as f32 / 24.0).to_radians(); c + r * vec2(a.cos(), a.sin()) }).collect(), s)); };
     match page {
         Page::Home => { line(&[(-8.0, -0.5), (0.0, -7.5), (8.0, -0.5)]); line(&[(-5.5, -2.0), (-5.5, 7.0), (-1.8, 7.0), (-1.8, 2.0), (1.8, 2.0), (1.8, 7.0), (5.5, 7.0), (5.5, -2.0)]) }
+        Page::Tasks => line(&[(-8.0, 0.5), (-4.5, 0.5), (-1.8, -6.5), (2.0, 6.5), (4.5, 0.5), (8.0, 0.5)]),
         Page::Fps => { arc(7.5, 150.0, 390.0); line(&[(0.0, 1.0), (4.0, -3.5)]); p.circle_filled(c + vec2(0.0, 1.0), 1.8, color); }
         Page::Settings => for (y, x) in [(-5.0, 3.0), (0.0, -3.0), (5.0, 2.0)] {
             line(&[(-7.5, y), (x - 2.2, y)]);
@@ -634,6 +862,24 @@ fn card<R>(ui: &mut Ui, right: f32, left: impl FnOnce(&mut Ui), control: impl Fn
     }).inner;
     ui.add_space(8.0);
     r
+}
+
+/// Bytes a second, such as "1.4 MB/s"
+fn rate(b: f32) -> String { format!("{:.1} MB/s", b / 1048576.0) }
+
+fn theme_row(ui: &mut Ui) -> Option<Act> {
+    let mut act = None;
+    Frame::new().fill(pal().card).stroke(Stroke::new(1.0_f32, pal().line)).corner_radius(7).inner_margin(Margin::symmetric(18, 11)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Theme").font(bold(15.0)).color(pal().text));
+        ui.label(RichText::new("Match Windows uses your light or dark mode and your accent color").size(13.0).color(pal().dim));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| for (i, (name, _)) in THEMES.iter().enumerate() {
+            if chip(ui, name, THEME.load(Relaxed) == i) { act = Some(Act::Theme(i)) }
+        });
+    });
+    ui.add_space(8.0);
+    act
 }
 
 /// One option: name, Safe or Your choice, what it does, whether it was done before, and a control
@@ -739,8 +985,8 @@ fn load_fonts(ctx: &Context) {
 
 /// Matches the light or dark mode chosen in Windows
 fn set_theme(ctx: &Context) {
-    let dark = reg::text("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") != "1";
-    IS_DARK.store(dark, Relaxed);
+    let dark = THEMES[THEME.load(Relaxed)].1.is_some() || reg::text("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") != "1";
+    match_windows(dark);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     ctx.set_theme(theme);
     ctx.send_viewport_cmd(ViewportCommand::SetTheme(if dark { SystemTheme::Dark } else { SystemTheme::Light }));

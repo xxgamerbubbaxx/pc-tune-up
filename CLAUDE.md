@@ -6,6 +6,7 @@ Windows 10 and 11 tune-up app in Rust, drawn with egui. It runs as administrator
 
 - `src/main.rs`: the window, pages and buttons
 - `src/win.rs`: everything that reads or changes Windows. Settings are the list in `all_tweaks()`
+- `src/tasks.rs`: the Tasks page, and `judge()`, which decides what is safe to end
 - `src/news.rs`: news and deals feeds
 - `src/update.rs`: updates from GitHub releases
 - `setup.nsi`: the installer

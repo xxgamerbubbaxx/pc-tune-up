@@ -51,7 +51,7 @@ fn read(f: &Feed) -> Result<Vec<Story>, String> {
 }
 
 fn fetch(f: &Feed, url: &str) -> Result<String, String> {
-    let _ = f;
+    let _ = (f, url);
     #[cfg(feature = "demo")]
     let url = &format!("demo/{}.xml", f.source);
     download(url, 16 << 20, Duration::from_secs(25)).map(|b| String::from_utf8_lossy(&b).into_owned())
