@@ -143,15 +143,26 @@ pub struct Tweak {
     pub safe: bool,      // no downside: part of "Apply safe options"
     pub fps: bool,       // part of the Max FPS preset
     on_when_missing: bool,
+    builds: std::ops::Range<u32>, // Windows versions that have it
     regs: Vec<Reg>,
 }
 
+pub const WIN11: u32 = 22000;
+/// Windows build number, such as 19045 for Windows 10 or 22631 for Windows 11
+pub fn build() -> u32 { reg::text("HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuildNumber").parse().unwrap_or(WIN11) }
+
+/// The settings this version of Windows has
 pub fn tweaks() -> Vec<Tweak> {
+    let b = build();
+    all_tweaks().into_iter().filter(|t| t.builds.contains(&b)).collect()
+}
+
+fn all_tweaks() -> Vec<Tweak> {
     let cv = |s: &str| format!("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\{s}");
     let pol = |s: &str| format!("HKLM:\\SOFTWARE\\Policies\\Microsoft\\{s}");
     let d = |path: String, name, on, default: Option<u32>| Reg { path, name, on: Val::D(on), default: default.map(Val::D) };
     let s = |path: &str, name, on: &str, default: Option<&str>| Reg { path: path.into(), name, on: Val::S(on.into()), default: default.map(|x| Val::S(x.into())) };
-    let t = |name, info, safe, fps, regs| Tweak { name, info, safe, fps, on_when_missing: false, regs };
+    let t = |name, info, safe, fps, regs| Tweak { name, info, safe, fps, on_when_missing: false, builds: 0..u32::MAX, regs };
     let cdm = |name| d(cv("ContentDeliveryManager"), name, 0, Some(1));
     let mouse = "HKCU:\\Control Panel\\Mouse";
     vec![
@@ -159,7 +170,8 @@ pub fn tweaks() -> Vec<Tweak> {
         t("Reduce window animations", "Windows open and close faster", true, true, vec![
             s("HKCU:\\Control Panel\\Desktop\\WindowMetrics", "MinAnimate", "0", Some("1")),
             d(cv("Explorer\\Advanced"), "TaskbarAnimations", 0, Some(1))]),
-        t("Turn off Widgets", "Stops the news and weather panel using RAM", true, true, vec![d(pol("Dsh"), "AllowNewsAndInterests", 0, None)]),
+        Tweak { builds: WIN11..u32::MAX, ..t("Turn off Widgets", "Stops the news and weather panel using RAM", true, true, vec![d(pol("Dsh"), "AllowNewsAndInterests", 0, None)]) },
+        Tweak { builds: 0..WIN11, ..t("Turn off News and interests", "Stops the taskbar news and weather panel using RAM", true, true, vec![d(pol("Windows\\Windows Feeds"), "EnableFeeds", 0, None)]) },
         t("Stop Edge running in the background", "Edge still works, but says it is managed by your organization", true, true, vec![
             d(pol("Edge"), "StartupBoostEnabled", 0, None), d(pol("Edge"), "BackgroundModeEnabled", 0, None)]),
         Tweak { on_when_missing: true, ..t("Use Game Mode", "Gives games priority over background work", true, true, vec![
@@ -176,10 +188,10 @@ pub fn tweaks() -> Vec<Tweak> {
             d("HKCU:\\System\\GameConfigStore".into(), "GameDVR_Enabled", 0, Some(1)), d(cv("GameDVR"), "AppCaptureEnabled", 0, Some(1))]),
         t("Use the High performance power plan", "Keeps the CPU fast. On a laptop it uses more battery and runs hotter", false, true, vec![
             s(power::PATH, "Plan", power::HIGH, Some(power::BALANCED))]),
-        t("Use GPU scheduling", "Needed for DLSS frame generation. Turn it off if a game stutters. Needs a restart", false, true, vec![
-            d("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers".into(), "HwSchMode", 2, None)]),
-        t("Speed up windowed games", "Lower delay for older DirectX games in windowed or borderless mode", false, true, vec![s(dx::PATH, "SwapEffectUpgradeEnable", "1", None)]),
-        t("Use variable refresh rate", "Smoother games on G-Sync, FreeSync or VRR monitors. Does nothing on others", false, true, vec![s(dx::PATH, "VRROptimizeEnable", "1", None)]),
+        Tweak { builds: 19041..u32::MAX, ..t("Use GPU scheduling", "Needed for DLSS frame generation. Turn it off if a game stutters. Needs a restart", false, true, vec![
+            d("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers".into(), "HwSchMode", 2, None)]) },
+        Tweak { builds: WIN11..u32::MAX, ..t("Speed up windowed games", "Lower delay for older DirectX games in windowed or borderless mode", false, true, vec![s(dx::PATH, "SwapEffectUpgradeEnable", "1", None)]) },
+        Tweak { builds: 18362..u32::MAX, ..t("Use variable refresh rate", "Smoother games on G-Sync, FreeSync or VRR monitors. Does nothing on others", false, true, vec![s(dx::PATH, "VRROptimizeEnable", "1", None)]) },
         t("Turn off power throttling", "Stops Windows slowing apps down to save power. Uses more battery on a laptop", false, true, vec![
             d("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling".into(), "PowerThrottlingOff", 1, None)]),
         t("Stop Store apps running in the background", "You may miss notifications from apps like Phone Link or WhatsApp", false, true, vec![
@@ -292,7 +304,7 @@ pub mod backup {
     }
     /// Returns how many settings could not be restored
     pub fn undo_all() -> Res<usize> {
-        let all = tweaks();
+        let all = all_tweaks(); // including ones from before a Windows upgrade
         let mut left = load()?;
         // Only ever writes settings this app manages, whatever the file says
         left.retain(|e| all.iter().flat_map(|t| &t.regs).any(|r| e.is(r)) && e.restore().is_err());
@@ -390,13 +402,17 @@ impl StoreApp {
 }
 const fn app(id: &'static str, name: &'static str, info: &'static str, safe: bool) -> StoreApp { StoreApp { id, name, info, safe } }
 /// Safe = holds nothing of yours. The rest can hold your files, chats or accounts.
-pub static APPS: [StoreApp; 12] = [
+pub static APPS: [StoreApp; 16] = [
     app("Microsoft.BingNews", "News", "Headlines from MSN", true),
     app("Microsoft.WindowsFeedbackHub", "Feedback Hub", "Sends feedback to Microsoft", true),
     app("Microsoft.Getstarted", "Tips", "Windows tips", true),
     app("Microsoft.BingWeather", "Weather", "Forecasts", true),
     app("Microsoft.MicrosoftOfficeHub", "Microsoft 365 hub", "Links to Office. Does not remove Word or Excel", true),
     app("Microsoft.Copilot", "Copilot", "Microsoft's AI assistant", true),
+    app("Microsoft.549981C3F5F10", "Cortana", "Microsoft's old voice assistant", true),
+    app("Microsoft.Microsoft3DViewer", "3D Viewer", "Opens 3D model files", true),
+    app("Microsoft.MixedReality.Portal", "Mixed Reality Portal", "Only for Windows VR headsets", true),
+    app("Microsoft.SkypeApp", "Skype", "Keep it if you have chats in it", false),
     app("Microsoft.PowerAutomateDesktop", "Power Automate", "Keep it if you built any automations", false),
     app("MSTeams", "Teams", "Keep it if you use it for chat, school or work", false),
     app("Microsoft.OutlookForWindows", "Outlook (new)", "Keep it if it is your email app", false),
@@ -410,7 +426,9 @@ pub fn installed_apps() -> Res<HashSet<String>> {
 
 fn windows_dir() -> PathBuf { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())) }
 fn hidden(exe: &str) -> Command {
-    let mut c = Command::new(windows_dir().join("System32").join(exe));
+    // The 32-bit version on 64-bit Windows has to ask for the real System32
+    let real = windows_dir().join("Sysnative");
+    let mut c = Command::new(if real.is_dir() { real } else { windows_dir().join("System32") }.join(exe));
     c.creation_flags(0x0800_0000).stdin(Stdio::null()); // no console window
     c
 }
@@ -463,7 +481,7 @@ pub fn sweep_all(delete: bool) -> u64 {
 }
 
 // ---------- Hardware ----------
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
@@ -535,11 +553,42 @@ pub fn gpu() -> Option<Gpu> {
 }
 
 // ---------- Starting up ----------
-/// False if the app is already open (and brings that window forward)
-pub fn first_instance(title: &str) -> bool {
+/// Room for a window on the main monitor, after scaling and the taskbar
+pub fn work_area() -> (f32, f32) {
     unsafe {
-        CreateMutexW(std::ptr::null(), 1, wide("PC-Tune-Up-single").as_ptr());
-        if GetLastError() != ERROR_ALREADY_EXISTS { return true }
+        let mut r: RECT = std::mem::zeroed();
+        let dpi = GetDpiForSystem().max(96) as f32 / 96.0;
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as _, 0) == 0 { return (1280.0, 720.0) }
+        ((r.right - r.left) as f32 / dpi, (r.bottom - r.top) as f32 / dpi)
+    }
+}
+
+/// Some graphics drivers cannot draw the window, or crash trying. A note is left while the graphics card is
+/// first used, and removed once it works. If the note is still there next time, the app draws without the card,
+/// until the driver changes.
+pub mod graphics {
+    use super::*;
+    fn note() -> PathBuf { data_dir().join("graphics-check") }
+    fn driver() -> String { gpu().map_or("unknown".into(), |g| format!("{} {:?}", g.name, g.date)) }
+    pub fn failed_before() -> bool { fs::read_to_string(note()).is_ok_and(|s| s == driver()) }
+    pub fn trying() { let _ = fs::create_dir_all(data_dir()); let _ = fs::write(note(), driver()); }
+    pub fn works() { let _ = fs::remove_file(note()); }
+}
+/// Starts this app again, drawing without the graphics card
+pub fn restart_without_gpu() -> bool {
+    std::env::current_exe().is_ok_and(|e| Command::new(e).arg("/safe-graphics").spawn().is_ok())
+}
+
+/// False if the app is already open (and brings that window forward)
+pub fn first_instance(title: &str, wait: bool) -> bool {
+    unsafe {
+        // Tries for a moment, in case the app is just restarting
+        for _ in 0..if wait { 20 } else { 1 } {
+            let h = CreateMutexW(std::ptr::null(), 1, wide("PC-Tune-Up-single").as_ptr());
+            if GetLastError() != ERROR_ALREADY_EXISTS { return true }
+            CloseHandle(h);
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let w = FindWindowW(std::ptr::null(), wide(title).as_ptr());
         if !w.is_null() { ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); }
         false
@@ -576,7 +625,14 @@ mod tests {
         let _ = fs::remove_dir_all(data_dir());
         let before = state();
 
-        assert_eq!(all.iter().filter(|t| t.fps).count(), 12);
+        assert_eq!(all.iter().filter(|t| t.fps).count(), if build() < WIN11 { 11 } else { 12 });
+        assert_eq!(all.iter().any(|t| t.name.contains("Widgets")), build() >= WIN11);
+        let mut names: Vec<_> = all_tweaks().iter().flat_map(|t| t.regs.iter().map(|r| format!("{} {}", r.path, r.name))).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "two settings share a value");
+        println!("Windows build {}, {}-bit", build(), usize::BITS);
         assert_eq!(all.iter().filter(|t| t.safe).count(), 9);
         assert!(find("Game Mode").is_on() && find("diagnostic").is_on() && history::when(find("diagnostic").name).is_none());
         for _ in 0..2 { all.iter().for_each(|t| t.turn_on().unwrap()) }

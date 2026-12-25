@@ -48,7 +48,7 @@ struct State {
 }
 
 struct App {
-    tweaks: Vec<Tweak>, page: Page, state: State,
+    frames: u32, tweaks: Vec<Tweak>, page: Page, state: State,
     status: String, bad: bool, busy: bool, dialog: Option<Dialog>,
     mem: (u64, u64), top: Vec<(String, u64)>, sampled: Option<Instant>, sampling: bool, trail: VecDeque<(Instant, f32)>,
     temp: Option<u64>, apps: Option<HashSet<String>>, apps_failed: bool,
@@ -57,13 +57,13 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext) -> Self {
-        load_fonts(&cc.egui_ctx);
+    fn new(ctx: &Context) -> Self {
+        load_fonts(ctx);
         let (tx, rx) = channel();
         let mut a = App {
-            tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
+            frames: 0, tweaks: tweaks(), page: Page::Home, state: State::default(), status: "Ready. Nothing changes until you choose something.".into(), bad: false, busy: false,
             dialog: None, mem: (0, 0), top: vec![], sampled: None, sampling: false, trail: VecDeque::new(), temp: None, apps: None, apps_failed: false,
-            news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: cc.egui_ctx.clone(),
+            news: None, news_loading: false, deals: false, topic: None, search: String::new(), tx, rx, ctx: ctx.clone(),
         };
         if different_user() {
             a.dialog = Some(Dialog { yes: None, no: "OK", text: "You signed in to Windows with one account and gave permission with another.\n\n\
@@ -390,8 +390,26 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] { pal().bg.to_normalized_gamma_f32() }
-
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.frames += 1;
+        if self.frames == 5 { graphics::works() }
+        self.draw(ctx)
+    }
+}
+
+/// The same window, drawn without a graphics card
+impl egui_software_backend::App for App {
+    fn update(&mut self, ctx: &Context, _: &mut egui_software_backend::SoftwareBackend) { self.draw(ctx) }
+    fn on_exit(&mut self, _: &Context) {
+        // Finish any change that is half done before closing
+        while self.busy {
+            match self.rx.recv_timeout(Duration::from_secs(180)) { Ok(done) => done(self), Err(_) => break }
+        }
+    }
+}
+
+impl App {
+    fn draw(&mut self, ctx: &Context) {
         while let Ok(done) = self.rx.try_recv() { done(self) }
         if ctx.input(|i| i.viewport().close_requested()) && self.busy {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -693,15 +711,31 @@ fn set_theme(ctx: &Context) {
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "/undo") { std::process::exit(if backup::undo_all() == Ok(0) { 0 } else { 1 }) }
-    if !first_instance(TITLE) { return }
+    let arg = |name: &str| std::env::args().any(|a| a == name);
+    if arg("/undo") { std::process::exit(if backup::undo_all() == Ok(0) { 0 } else { 1 }) }
+    let no_gpu = arg("/safe-graphics");
+    if !first_instance(TITLE, no_gpu) { return }
+
+    let (w, h) = work_area();
+    let size = vec2((w - 20.0).min(1000.0), (h - 45.0).min(760.0));
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../out/icon.png")).unwrap_or_default();
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title(TITLE).with_inner_size([1000.0, 760.0]).with_min_inner_size([760.0, 480.0]).with_icon(icon),
-        centered: true,
-        ..Default::default()
-    };
-    if let Err(e) = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
-        error_box(&format!("PC Tune-Up could not open its window.\n\n{e}\n\nUpdating your graphics driver usually fixes this."));
+    let viewport = ViewportBuilder::default().with_title(TITLE).with_inner_size(size).with_min_inner_size(size.min(vec2(700.0, 420.0)))
+        .with_position(pos2(((w - size.x) / 2.0).max(0.0), ((h - size.y - 35.0) / 2.0).max(0.0))).with_icon(icon);
+
+    if no_gpu || graphics::failed_before() {
+        let config = egui_software_backend::SoftwareBackendAppConfiguration::new().viewport_builder(viewport);
+        let run = egui_software_backend::run_app_with_software_backend(config, |ctx: Context| {
+            // This way of drawing has no timer of its own, so nudge it to keep the RAM graph moving
+            let c = ctx.clone();
+            std::thread::spawn(move || loop { std::thread::sleep(Duration::from_secs(1)); c.request_repaint() });
+            App::new(&ctx)
+        });
+        if let Err(e) = run { error_box(&format!("PC Tune-Up could not open its window.\n\n{e}")) }
+        return;
+    }
+    graphics::trying();
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    if let Err(e) = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))) {
+        if !restart_without_gpu() { error_box(&format!("PC Tune-Up could not open its window.\n\n{e}")) }
     }
 }

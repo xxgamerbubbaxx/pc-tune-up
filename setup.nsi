@@ -2,20 +2,21 @@ Unicode true
 !include MUI2.nsh
 !include LogicLib.nsh
 !include x64.nsh
+!include WinVer.nsh
 
 !define APP "PC Tune-Up"
 !define UKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PCTuneUp"
 
 Name "${APP}"
 OutFile "out/PC-Tune-Up-Setup.exe"
-InstallDir "$PROGRAMFILES64\PC Tune-Up"
+Var Use64
 RequestExecutionLevel admin
 SetCompressor lzma
-BrandingText "${APP} 2.1.0"
-VIProductVersion 2.1.0.0
+BrandingText "${APP} 2.2.0"
+VIProductVersion 2.2.0.0
 VIAddVersionKey ProductName "${APP}"
 VIAddVersionKey FileDescription "${APP} Setup"
-VIAddVersionKey FileVersion "2.1.0"
+VIAddVersionKey FileVersion "2.2.0"
 VIAddVersionKey LegalCopyright ""
 
 !define MUI_ICON "out/app.ico"
@@ -46,11 +47,28 @@ VIAddVersionKey LegalCopyright ""
 !macroend
 
 Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "PC Tune-Up needs 64-bit Windows." /SD IDOK
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_ICONSTOP "PC Tune-Up needs Windows 10 or Windows 11." /SD IDOK
     Abort
   ${EndIf}
-  SetRegView 64
+  ; Ordinary 64-bit PCs, and ARM PCs on Windows 11, run the 64-bit version. Everything else runs the 32-bit one.
+  StrCpy $Use64 0
+  ${If} ${IsNativeAMD64}
+    StrCpy $Use64 1
+  ${ElseIf} ${IsNativeARM64}
+  ${AndIf} ${AtLeastBuild} 22000
+    StrCpy $Use64 1
+  ${EndIf}
+  ${If} ${RunningX64}
+    SetRegView 64
+  ${EndIf}
+  ${If} $INSTDIR == ""
+    ${If} ${RunningX64}
+      StrCpy $INSTDIR "$PROGRAMFILES64\PC Tune-Up"
+    ${Else}
+      StrCpy $INSTDIR "$PROGRAMFILES32\PC Tune-Up"
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section "PC Tune-Up" SecApp
@@ -58,16 +76,20 @@ Section "PC Tune-Up" SecApp
   SetShellVarContext all
   !insertmacro CloseApp
   SetOutPath "$INSTDIR"
-  File "out/PCTuneUp.exe"
+  ${If} $Use64 == 1
+    File "/oname=PCTuneUp.exe" "out/PCTuneUp.exe"
+  ${Else}
+    File "/oname=PCTuneUp.exe" "out/PCTuneUp32.exe"
+  ${EndIf}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "2.1.0"
+  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "2.2.0"
   WriteRegStr HKLM "${UKEY}" "DisplayIcon" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKLM "${UKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
-  WriteRegDWORD HKLM "${UKEY}" "EstimatedSize" 8000
+  WriteRegDWORD HKLM "${UKEY}" "EstimatedSize" 5000
   WriteRegDWORD HKLM "${UKEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UKEY}" "NoRepair" 1
 SectionEnd
@@ -78,7 +100,9 @@ Section "Desktop shortcut" SecDesk
 SectionEnd
 
 Function un.onInit
-  SetRegView 64
+  ${If} ${RunningX64}
+    SetRegView 64
+  ${EndIf}
 FunctionEnd
 
 Section "Uninstall"

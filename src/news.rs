@@ -47,7 +47,7 @@ fn fetch(f: &Feed) -> Result<String, String> {
 fn fetch(f: &Feed) -> Result<String, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).https_only(true)
-        .timeout(Duration::from_secs(25)).user_agent("PC-Tune-Up/2.1 (news reader)").build();
+        .timeout(Duration::from_secs(25)).user_agent("PC-Tune-Up/2.2 (news reader)").build();
     let mut text = Vec::new();
     agent.get(f.url).call().map_err(|e| e.to_string())?.into_reader().take(16 << 20).read_to_end(&mut text).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&text).into_owned())

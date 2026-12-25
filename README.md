@@ -1,12 +1,20 @@
 # PC Tune-Up
 
-A Windows 11 app that lowers background RAM use, sets your PC up for games, and shows PC news and deals. Written in Rust.
+A Windows 10 and 11 app that lowers background RAM use, sets your PC up for games, and shows PC news and deals. Written in Rust.
 
 ![Home page](screenshots/home-dark.png)
 
 ## Install
 
 Download [PC-Tune-Up-Setup.exe](installer/PC-Tune-Up-Setup.exe) and run it. The app isn't signed, so Windows may say "Unknown publisher".
+
+## Works on
+
+- Windows 10 and 11, 64-bit and 32-bit. The installer picks the right version.
+- ARM PCs through Windows' built-in emulation (not tested yet)
+- PCs with weak or missing graphics drivers. The app draws itself without the graphics card if it has to.
+
+It does not work on Windows 7 or 8, macOS or Linux.
 
 ## What it does
 
@@ -27,10 +35,10 @@ It never touches Windows Update, Defender, the Microsoft Store, Secure Boot or T
 
 ## Build
 
-On Linux or WSL you need Rust with the `x86_64-pc-windows-gnu` target, plus `gcc-mingw-w64-x86-64`, `nsis` and `python3-pil`.
+On Linux or WSL you need Rust with the two targets below, plus `gcc-mingw-w64-x86-64`, `gcc-mingw-w64-i686`, `nsis` and `python3-pil`.
 
 ```sh
-rustup target add x86_64-pc-windows-gnu
+rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
 sh build.sh
 ```
 
@@ -38,6 +46,6 @@ The app and installer are written to `out/`.
 
 ## Testing so far
 
-Tested in Wine, not yet on a real Windows 11 PC. Restore points, app removal, power plan switching and live news still need checking there.
+Tested in Wine, not yet on a real Windows PC. Restore points, app removal, power plan switching and live news still need checking there.
 
 Don't run `cargo test` on your own PC. The tests change real Windows settings and clear the app's undo file.

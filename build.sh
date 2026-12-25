@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds PCTuneUp.exe and its installer on Linux (needs Rust with the x86_64-pc-windows-gnu target, mingw, nsis, python3-pil)
+# Builds PCTuneUp.exe and its installer on Linux (needs Rust with the x86_64 and i686 pc-windows-gnu targets, mingw, nsis, python3-pil)
 set -e
 cd "$(dirname "$0")"
 mkdir -p out
@@ -33,21 +33,25 @@ cat > out/app.rc <<'E'
 1 ICON "out/app.ico"
 1 24 "out/app.manifest"
 1 VERSIONINFO
-FILEVERSION 2,1,0,0
-PRODUCTVERSION 2,1,0,0
+FILEVERSION 2,2,0,0
+PRODUCTVERSION 2,2,0,0
 FILETYPE 0x1
 {
   BLOCK "StringFileInfo" { BLOCK "040904b0" {
     VALUE "FileDescription", "PC Tune-Up"
     VALUE "ProductName", "PC Tune-Up"
-    VALUE "FileVersion", "2.1.0"
-    VALUE "ProductVersion", "2.1.0"
+    VALUE "FileVersion", "2.2.0"
+    VALUE "ProductVersion", "2.2.0"
     VALUE "OriginalFilename", "PCTuneUp.exe"
   } }
   BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
 }
 E
-x86_64-w64-mingw32-windres --preprocessor=gcc --preprocessor-arg=-E --preprocessor-arg=-xc -O coff -o out/app.o out/app.rc
-${BUILD_CMD:-cargo build --release --target x86_64-pc-windows-gnu}
-cp target/x86_64-pc-windows-gnu/release/PCTuneUp.exe out/
+for a in x86_64 i686; do
+  $a-w64-mingw32-windres --preprocessor=gcc --preprocessor-arg=-E --preprocessor-arg=-xc -O coff -o out/app-$a.o out/app.rc
+done
+${BUILD64:-cargo build --release --target x86_64-pc-windows-gnu}
+${BUILD32:-cargo build --release --target i686-pc-windows-gnu}
+cp target/x86_64-pc-windows-gnu/release/PCTuneUp.exe out/PCTuneUp.exe
+cp target/i686-pc-windows-gnu/release/PCTuneUp.exe out/PCTuneUp32.exe
 makensis -V2 -INPUTCHARSET UTF8 setup.nsi
