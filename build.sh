@@ -33,15 +33,15 @@ cat > out/app.rc <<'E'
 1 ICON "out/app.ico"
 1 24 "out/app.manifest"
 1 VERSIONINFO
-FILEVERSION 2,2,0,0
-PRODUCTVERSION 2,2,0,0
+FILEVERSION 2,2,1,0
+PRODUCTVERSION 2,2,1,0
 FILETYPE 0x1
 {
   BLOCK "StringFileInfo" { BLOCK "040904b0" {
     VALUE "FileDescription", "PC Tune-Up"
     VALUE "ProductName", "PC Tune-Up"
-    VALUE "FileVersion", "2.2.0"
-    VALUE "ProductVersion", "2.2.0"
+    VALUE "FileVersion", "2.2.1"
+    VALUE "ProductVersion", "2.2.1"
     VALUE "OriginalFilename", "PCTuneUp.exe"
   } }
   BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }

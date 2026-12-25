@@ -85,24 +85,37 @@ pub mod reg {
 pub mod power {
     use super::*;
     pub const PATH: &str = "POWER:\\";
-    pub const BALANCED: &str = "381b4222-f694-41f0-9685-ff5b260df2ff";
+    pub const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
     pub const HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
     const ULTIMATE: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
     const COPY: &str = "5d0f1c3e-7b52-4c1a-9e64-2a7c90b1f0a7"; // our copy of High, for PCs where Windows hides it
 
     pub fn current() -> Res<Option<String>> {
         let id = reg::text("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes", "ActivePowerScheme").to_lowercase();
-        Ok(match id.as_str() { "" => None, COPY | ULTIMATE => Some(HIGH.into()), _ => Some(id) })
+        Ok(if id.is_empty() { None } else { Some(id) })
+    }
+    /// High performance, Ultimate Performance, and copies of either (each copy has an id of its own)
+    pub fn is_fast(id: &str) -> bool {
+        if [HIGH, ULTIMATE, COPY].contains(&id) { return true }
+        if id == BALANCED { return false }
+        let Ok(n) = u128::from_str_radix(&id.replace('-', ""), 16) else { return false };
+        let name = reg::text(&format!("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\{id}"), "FriendlyName").to_lowercase();
+        if name.contains("ultimate performance") || name.contains("high performance") { return true }
+        // Works in every language: Windows marks each plan as saver (0), high performance (1) or balanced (2)
+        let (plan, group, kind) = (GUID::from_u128(n), GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294), GUID::from_u128(0x245d8541_3943_4422_b025_13a784f679b7));
+        let mut v = u32::MAX;
+        unsafe { PowerReadACValueIndex(std::ptr::null_mut(), &plan, &group, &kind, &mut v) == 0 && v == 1 }
     }
     pub fn activate(id: &str) -> Res<()> {
         let id = id.to_lowercase();
         if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') { return Err("That is not a power plan".into()) }
-        if current()?.as_deref() == Some(&id) { return Ok(()) }
+        let done = |now: Option<String>| now.is_some_and(|now| now == id || id == HIGH && is_fast(&now)); // never swaps Ultimate for High
+        if done(current()?) { return Ok(()) }
         if !cfg(&["/setactive", &id]) && id == HIGH {
             cfg(&["/duplicatescheme", HIGH, COPY]);
             cfg(&["/setactive", COPY]);
         }
-        if current()?.as_deref() == Some(&id) { Ok(()) } else { Err("Windows would not switch the power plan".into()) }
+        if done(current()?) { Ok(()) } else { Err("Windows would not switch the power plan".into()) }
     }
     fn cfg(args: &[&str]) -> bool { hidden("powercfg.exe").args(args).status().is_ok_and(|s| s.success()) }
 }
@@ -137,6 +150,9 @@ pub mod dx {
 
 // ---------- Settings ----------
 pub struct Reg { path: String, name: &'static str, on: Val, default: Option<Val> } // default: used when there is no original to restore
+impl Reg {
+    fn is_on(&self, now: &str) -> bool { if self.path == power::PATH { power::is_fast(now) } else { now == self.on.text() } }
+}
 
 pub struct Tweak {
     pub name: &'static str, pub info: &'static str,
@@ -186,7 +202,7 @@ fn all_tweaks() -> Vec<Tweak> {
         t("Send only required diagnostic data", "Less data sent to Microsoft", true, false, vec![d(pol("Windows\\DataCollection"), "AllowTelemetry", 1, None)]),
         t("Turn off Game Bar recording", "Skip this if you save clips with Xbox Game Bar", false, true, vec![
             d("HKCU:\\System\\GameConfigStore".into(), "GameDVR_Enabled", 0, Some(1)), d(cv("GameDVR"), "AppCaptureEnabled", 0, Some(1))]),
-        t("Use the High performance power plan", "Keeps the CPU fast. On a laptop it uses more battery and runs hotter", false, true, vec![
+        t("Use the High performance power plan", "Keeps the CPU fast. Ultimate Performance counts too. Uses more battery and runs hotter", false, true, vec![
             s(power::PATH, "Plan", power::HIGH, Some(power::BALANCED))]),
         Tweak { builds: 19041..u32::MAX, ..t("Use GPU scheduling", "Needed for DLSS frame generation. Turn it off if a game stutters. Needs a restart", false, true, vec![
             d("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers".into(), "HwSchMode", 2, None)]) },
@@ -205,7 +221,7 @@ impl Tweak {
     pub fn is_on(&self) -> bool {
         self.regs.iter().all(|r| match reg::get(&r.path, r.name) {
             Ok(None) => self.on_when_missing,
-            Ok(Some(v)) => v.text() == r.on.text(),
+            Ok(Some(v)) => r.is_on(&v.text()),
             Err(_) => false,
         })
     }
@@ -233,7 +249,7 @@ impl Tweak {
         let mut b = self.remember()?;
         for r in &self.regs {
             let i = b.iter().position(|e| e.is(r)).ok_or("The undo file is missing an entry")?;
-            let was_on = if b[i].existed { b[i].old_text() == r.on.text() } else { self.on_when_missing };
+            let was_on = if b[i].existed { r.is_on(&b[i].old_text()) } else { self.on_when_missing };
             if !was_on { b[i].restore()?; b.remove(i); }
             // Already on before this app, so the original would not turn it off: use the Windows default
             else if let Some(v) = &r.default { reg::set(&r.path, r.name, v)? }
@@ -387,6 +403,12 @@ impl Startup {
 
 pub fn exe_path(cmd: &str) -> String {
     let cmd = cmd.trim();
+    // rundll32 only starts something else, so name that instead
+    if let Some(i) = cmd.to_ascii_lowercase().find("rundll32.exe") {
+        let rest = cmd[i + 12..].trim_start_matches('"').trim();
+        let file = if let Some(q) = rest.strip_prefix('"') { q.split('"').next() } else { rest.split(',').next() }.unwrap_or("");
+        if !file.is_empty() { return file.into() }
+    }
     if let Some(rest) = cmd.strip_prefix('"') { return rest.split('"').next().unwrap_or("").into() }
     match cmd.to_ascii_lowercase().find(".exe") { Some(i) => cmd[..i + 4].into(), None => cmd.into() }
 }
@@ -481,7 +503,8 @@ pub fn sweep_all(delete: bool) -> u64 {
 }
 
 // ---------- Hardware ----------
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
+use windows_sys::core::GUID;
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::{Diagnostics::ToolHelp::*, Power::PowerReadACValueIndex, ProcessStatus::*, RemoteDesktop::*, SystemInformation::*, Threading::*}, UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*}};
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 fn narrow(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
@@ -495,11 +518,54 @@ pub fn memory() -> (u64, u64) {
         (s.ullTotalPhys - s.ullAvailPhys, s.ullTotalPhys)
     }
 }
+/// The same numbers as Task Manager: memory only that app is using. Memory shared between a browser's many
+/// processes would otherwise be counted once for each of them.
+fn private_memory() -> HashMap<String, u64> {
+    #[repr(C)]
+    struct Process { next: u32, threads: u32, private: i64, faults: u32, peak_threads: u32, cycles: u64, times: [i64; 3], name_len: u16, name_max: u16, name: *const u16 }
+    #[link(name = "ntdll")]
+    extern "system" { fn NtQuerySystemInformation(class: i32, out: *mut u64, len: u32, need: *mut u32) -> i32; }
+    let mut sums: HashMap<String, u64> = HashMap::new();
+    let mut buf = vec![0u64; 1 << 17]; // u64 so the entries are aligned
+    unsafe {
+        loop {
+            let mut need = 0;
+            let r = NtQuerySystemInformation(5, buf.as_mut_ptr(), (buf.len() * 8) as u32, &mut need);
+            if r == 0 { break }
+            // 0xC0000004: more room needed
+            if r as u32 != 0xC000_0004 || buf.len() > 1 << 23 { return sums }
+            buf.resize((need as usize / 8 + 8192).max(buf.len() * 2), 0);
+        }
+        let mut at = 0;
+        loop {
+            let p = &*(buf.as_ptr() as *const u8).add(at).cast::<Process>();
+            if !p.name.is_null() && p.private > 0 {
+                let name = String::from_utf16_lossy(std::slice::from_raw_parts(p.name, p.name_len as usize / 2));
+                *sums.entry(label(&name)).or_default() += p.private as u64;
+            }
+            if p.next == 0 { break }
+            at += p.next as usize;
+        }
+    }
+    sums
+}
+fn label(exe: &str) -> String {
+    match exe.strip_suffix(".exe").unwrap_or(exe) { "svchost" => "Windows services".into(), n => n.into() }
+}
 pub fn top_memory(count: usize) -> Vec<(String, u64)> {
+    let mut sums = private_memory();
+    if sums.is_empty() { sums = working_sets() }
+    let mut v: Vec<_> = sums.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.truncate(count);
+    v
+}
+/// Less exact, for when Windows will not give the numbers above
+fn working_sets() -> HashMap<String, u64> {
     let mut sums: HashMap<String, u64> = HashMap::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE { return Vec::new() }
+        if snap == INVALID_HANDLE_VALUE { return sums }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap, &mut e) != 0;
@@ -508,7 +574,7 @@ pub fn top_memory(count: usize) -> Vec<(String, u64)> {
             if !h.is_null() {
                 let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
                 if K32GetProcessMemoryInfo(h, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0 {
-                    *sums.entry(narrow(&e.szExeFile).trim_end_matches(".exe").into()).or_default() += m.WorkingSetSize as u64;
+                    *sums.entry(label(&narrow(&e.szExeFile))).or_default() += m.WorkingSetSize as u64;
                 }
                 CloseHandle(h);
             }
@@ -516,10 +582,7 @@ pub fn top_memory(count: usize) -> Vec<(String, u64)> {
         }
         CloseHandle(snap);
     }
-    let mut v: Vec<_> = sums.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    v.truncate(count);
-    v
+    sums
 }
 /// Main monitor: refresh rate now, and the best it offers at this resolution
 pub fn refresh_rate() -> Option<(u32, u32)> {
@@ -651,6 +714,20 @@ mod tests {
         assert_eq!(reg::get("HKCU:\\Evil", "x").unwrap(), None);
         assert_eq!(reg::text("HKCU:\\Control Panel\\Mouse", "MouseSpeed"), "7");
 
+        // Someone already on their own copy of Ultimate Performance keeps it
+        let own = "11111111-2222-3333-4444-555555555555";
+        reg::set(&format!("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\{own}"), "FriendlyName", &Val::S("Ultimate Performance".into())).unwrap();
+        power::activate(own).unwrap();
+        let plan = find("power plan");
+        assert!(plan.is_on());
+        plan.turn_on().unwrap();
+        assert_eq!(power::current().unwrap().unwrap(), own);
+        plan.turn_off().unwrap();
+        assert!(!plan.is_on() && power::current().unwrap().unwrap() == power::BALANCED);
+        backup::undo_all().unwrap();
+        assert_eq!(power::current().unwrap().unwrap(), own);
+        power::activate(power::BALANCED).unwrap();
+
         // Laptops where Windows hides the High performance plan
         fs::write("C:\\hide", "").unwrap();
         find("power plan").turn_on().unwrap();
@@ -674,6 +751,8 @@ mod tests {
         assert!(discord().on && Startup::load().iter().all(|s| s.name != "SecurityHealth"));
         reg::delete(run, "SecurityHealth").unwrap();
         assert_eq!(exe_path("C:\\a b\\c.exe -z"), "C:\\a b\\c.exe");
+        assert_eq!(exe_path("C:\\W\\rundll32.exe C:\\W\\Logi.dll,Fetch"), "C:\\W\\Logi.dll");
+        assert_eq!(exe_path("\"C:\\W\\rundll32.exe\" \"C:\\a b\\x.dll\",Go"), "C:\\a b\\x.dll");
 
         let dir = Path::new("C:\\ttest\\s");
         fs::create_dir_all(dir).unwrap();

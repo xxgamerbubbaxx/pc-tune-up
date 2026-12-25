@@ -374,8 +374,9 @@ impl App {
             note(ui, "Could not load anything. Check your internet connection, then press Refresh.");
             return act;
         }
-        let failed: Vec<_> = news::FEEDS.iter().filter(|f| (f.topic == Topic::Deals) == self.deals && news.failed.contains(&f.source)).map(|f| f.source).collect();
-        if !failed.is_empty() { note(ui, &format!("Could not load: {}", failed.join(", "))) }
+        for f in news::FEEDS.iter().filter(|f| (f.topic == Topic::Deals) == self.deals) {
+            if let Some((name, why)) = news.failed.iter().find(|x| x.0 == f.source) { note(ui, &format!("Could not load {name} ({why})")) }
+        }
         let words = self.search.to_lowercase();
         let mut shown = 0;
         for s in news.stories.iter().filter(|s| (s.topic == Topic::Deals) == self.deals && (self.deals || self.topic.is_none_or(|t| t == s.topic))) {
@@ -449,8 +450,15 @@ impl App {
         let mut act = None;
         CentralPanel::default().frame(Frame::new().fill(pal().bg)).show(ctx, |ui| {
             ScrollArea::vertical().id_salt((self.page as usize, self.deals)).auto_shrink(false).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 26, right: 26, top: 20, bottom: 16 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                // On a big window the page stays readable in the middle, like Windows Settings
+                let side = ((ui.available_width() - 1100.0) / 2.0).max(26.0);
+                ui.add_space(20.0);
+                ui.horizontal_top(|ui| {
+                    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.set_width(ui.available_width() - side);
                     act = match self.page {
                         Page::Home => self.home(ui),
                         Page::Fps => self.fps(ui),
@@ -459,7 +467,9 @@ impl App {
                         Page::Apps => self.apps(ui),
                         Page::News => self.news(ui),
                     };
+                    });
                 });
+                ui.add_space(12.0);
             });
         });
         if let Some(d) = self.dialog.take() {

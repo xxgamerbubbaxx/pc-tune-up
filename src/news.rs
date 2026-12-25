@@ -5,30 +5,31 @@ use std::{io::Read, sync::Arc, time::Duration};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Topic { Windows, Hardware, Games, Deals }
 
-pub struct Feed { pub source: &'static str, pub topic: Topic, pub url: &'static str }
+pub struct Feed { pub source: &'static str, pub topic: Topic, pub urls: &'static [&'static str] } // later addresses are spares
 
 pub const FEEDS: [Feed; 6] = [
-    Feed { source: "Windows Blog", topic: Topic::Windows, url: "https://blogs.windows.com/feed/" },
-    Feed { source: "Windows Latest", topic: Topic::Windows, url: "https://www.windowslatest.com/feed/" },
-    Feed { source: "Tom's Hardware", topic: Topic::Hardware, url: "https://www.tomshardware.com/feeds/all" },
-    Feed { source: "PC Gamer", topic: Topic::Games, url: "https://www.pcgamer.com/rss/" },
-    Feed { source: "Tom's Hardware deals", topic: Topic::Deals, url: "https://www.tomshardware.com/feeds/articletype/deals" },
-    Feed { source: "PC Gamer deals", topic: Topic::Deals, url: "https://www.pcgamer.com/feeds/tag/deals" },
+    Feed { source: "Windows Blog", topic: Topic::Windows, urls: &["https://blogs.windows.com/feed/"] },
+    Feed { source: "Windows Latest", topic: Topic::Windows, urls: &["https://www.windowslatest.com/feed/"] },
+    Feed { source: "Tom's Hardware", topic: Topic::Hardware, urls: &["https://www.tomshardware.com/feeds/all", "https://www.tomshardware.com/feeds.xml", "https://www.tomshardware.com/feeds/articletype/news"] },
+    Feed { source: "PC Gamer", topic: Topic::Games, urls: &["https://www.pcgamer.com/rss/"] },
+    Feed { source: "Tom's Hardware deals", topic: Topic::Deals, urls: &["https://www.tomshardware.com/feeds/articletype/deals"] },
+    Feed { source: "PC Gamer deals", topic: Topic::Deals, urls: &["https://www.pcgamer.com/feeds/tag/deals"] },
 ];
 
 pub struct Story { pub title: String, pub link: String, pub source: &'static str, pub topic: Topic, pub when: DateTime<Utc> }
 
 #[derive(Default)]
-pub struct News { pub stories: Vec<Story>, pub failed: Vec<&'static str> }
+pub struct News { pub stories: Vec<Story>, pub failed: Vec<(&'static str, String)> }
 
 /// Reads every feed at once. A feed that fails is named instead of hiding the rest.
 pub fn load() -> News {
-    let jobs: Vec<_> = FEEDS.iter().map(|f| std::thread::spawn(move || fetch(f).and_then(|x| parse(&x, f)))).collect();
+    let jobs: Vec<_> = FEEDS.iter().map(|f| std::thread::spawn(move || read(f))).collect();
     let mut news = News::default();
     for (feed, job) in FEEDS.iter().zip(jobs) {
         match job.join() {
             Ok(Ok(s)) => news.stories.extend(s),
-            _ => news.failed.push(feed.source),
+            Ok(Err(e)) => news.failed.push((feed.source, e)),
+            Err(_) => news.failed.push((feed.source, "error".into())),
         }
     }
     news.stories.sort_by(|a, b| b.when.cmp(&a.when));
@@ -38,35 +39,72 @@ pub fn load() -> News {
     news
 }
 
+/// Tries each address until one gives stories
+fn read(f: &Feed) -> Result<Vec<Story>, String> {
+    let mut why = String::new();
+    for url in f.urls {
+        match fetch(f, url).and_then(|x| parse(&x, f)) { Ok(s) => return Ok(s), Err(e) => why = e }
+    }
+    Err(why)
+}
+
 #[cfg(feature = "demo")]
-fn fetch(f: &Feed) -> Result<String, String> {
+fn fetch(f: &Feed, _: &str) -> Result<String, String> {
     std::fs::read_to_string(format!("C:\\feeds\\{}.xml", f.source)).map_err(|e| e.to_string())
 }
 
 #[cfg(not(feature = "demo"))]
-fn fetch(f: &Feed) -> Result<String, String> {
+fn fetch(_: &Feed, url: &str) -> Result<String, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).https_only(true)
-        .timeout(Duration::from_secs(25)).user_agent("PC-Tune-Up/2.2 (news reader)").build();
+        .timeout(Duration::from_secs(25)).user_agent("PC-Tune-Up/2.2.1 (news reader)").build();
+    let reply = agent.get(url).call().map_err(|e| match e { ureq::Error::Status(n, _) => format!("error {n}"), _ => "no connection".into() })?;
     let mut text = Vec::new();
-    agent.get(f.url).call().map_err(|e| e.to_string())?.into_reader().take(16 << 20).read_to_end(&mut text).map_err(|e| e.to_string())?;
+    // A download cut short still has whole stories in it
+    if reply.into_reader().take(16 << 20).read_to_end(&mut text).is_err() && text.is_empty() { return Err("the download stopped".into()) }
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
+/// Finds `tag` in `s`, skipping over CDATA, where feeds put whole web pages
+fn find(s: &str, tag: &str) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let hit = s[at..].find(tag)? + at;
+        match s[at..].find("<![CDATA[").map(|i| i + at) {
+            Some(c) if c < hit => at = c + s[c..].find("]]>")? + 3,
+            _ => return Some(hit),
+        }
+    }
+}
+fn field(item: &str, name: &str) -> Option<String> {
+    let start = find(item, &format!("<{name}>"))? + name.len() + 2;
+    let end = start + find(&item[start..], &format!("</{name}>"))?;
+    let text = item[start..end].trim();
+    Some(match text.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) { Some(t) => t.trim(), None => text }.to_string())
+}
+
+/// Reads one story at a time instead of the whole file as strict XML, so one bad character cannot lose every story
 pub fn parse(xml: &str, f: &Feed) -> Result<Vec<Story>, String> {
-    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}').trim_start()).map_err(|e| e.to_string())?;
+    const SKIP: [&str; 5] = ["3d print", "3d model", "filament", "gift idea", "gift card"]; // not PC deals
     let mut out: Vec<Story> = Vec::new();
-    for item in doc.descendants().filter(|n| n.has_tag_name("item")) {
-        let get = |tag: &str| item.children().find(|n| n.tag_name().name() == tag && n.tag_name().namespace().is_none())
-            .map(|n| n.descendants().filter_map(|d| if d.is_text() { d.text() } else { None }).collect::<String>().trim().to_string());
-        let (Some(title), Some(link), Some(date)) = (get("title"), get("link"), get("pubDate")) else { continue };
+    let mut rest = xml;
+    let mut seen = false;
+    while let Some(i) = find(rest, "<item>") {
+        rest = &rest[i + 6..];
+        let Some(end) = find(rest, "</item>") else { break };
+        let item = &rest[..end];
+        rest = &rest[end + 7..];
+        let (Some(title), Some(link), Some(date)) = (field(item, "title"), field(item, "link"), field(item, "pubDate")) else { continue };
         let Ok(when) = DateTime::parse_from_rfc2822(&date) else { continue };
+        seen = true;
         let when = when.with_timezone(&Utc);
         // An old deal is a dead deal
-        if f.topic == Topic::Deals && (Utc::now() - when).num_days() > 14 { continue }
+        if f.topic == Topic::Deals && ((Utc::now() - when).num_days() > 14 || SKIP.iter().any(|w| title.to_lowercase().contains(w))) { continue }
+        let link = unescape(&link);
         if title.is_empty() || !safe_link(&link) { continue }
         out.push(Story { title: unescape(&title), link, source: f.source, topic: f.topic, when });
     }
+    if !seen { return Err("no stories in it".into()) }
     out.sort_by(|a, b| b.when.cmp(&a.when));
     out.truncate(if f.topic == Topic::Deals { 30 } else { 15 }); // so one busy site cannot push the others out
     Ok(out)
@@ -129,6 +167,21 @@ mod tests {
         let x = feed(&item("t", "https://a.com/1", old));
         assert_eq!(parse(&x, &FEEDS[4]).unwrap().len(), 0);
         assert_eq!(parse(&x, &FEEDS[0]).unwrap().len(), 1);
+    }
+    #[test]
+    fn one_bad_story_does_not_lose_the_rest() {
+        let now = Utc::now();
+        let page = "<item><title>Good</title><link>https://a.com/1?a=1&amp;b=2</link><content:encoded><![CDATA[<svg><title>no</title></svg></item><item>\u{8}&bad;]]></content:encoded><pubDate>DATE</pubDate></item>".replace("DATE", &now.to_rfc2822());
+        let x = feed(&(page + "<item><title>no date &nope;</title><oops></item>" + &item("Second", "https://a.com/2", now) + "<item><title>cut sho"));
+        let s = parse(&x, &FEEDS[2]).unwrap();
+        assert_eq!(s.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Good", "Second"]);
+        assert_eq!(s[0].link, "https://a.com/1?a=1&b=2");
+    }
+    #[test]
+    fn skips_deals_that_are_not_for_pcs() {
+        let now = Utc::now();
+        let x = feed(&(item("Save on a 3D printer", "https://a.com/1", now) + &item("Save on an SSD", "https://a.com/2", now)));
+        assert_eq!(parse(&x, &FEEDS[4]).unwrap().len(), 1);
     }
     #[test]
     fn broken_feed_is_an_error() { assert!(parse("<html><p>oops", &FEEDS[0]).is_err()) }

@@ -46,6 +46,6 @@ The app and installer are written to `out/`.
 
 ## Testing so far
 
-Tested in Wine, not yet on a real Windows PC. Restore points, app removal, power plan switching and live news still need checking there.
+Automated tests run in Wine. Version 2.2 was also opened on a real Windows 11 laptop, where the pages, news, deals and driver check worked. Restore points, app removal, power plan switching and the two Apply buttons still need checking on real Windows.
 
 Don't run `cargo test` on your own PC. The tests change real Windows settings and clear the app's undo file.

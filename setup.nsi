@@ -12,11 +12,11 @@ OutFile "out/PC-Tune-Up-Setup.exe"
 Var Use64
 RequestExecutionLevel admin
 SetCompressor lzma
-BrandingText "${APP} 2.2.0"
-VIProductVersion 2.2.0.0
+BrandingText "${APP} 2.2.1"
+VIProductVersion 2.2.1.0
 VIAddVersionKey ProductName "${APP}"
 VIAddVersionKey FileDescription "${APP} Setup"
-VIAddVersionKey FileVersion "2.2.0"
+VIAddVersionKey FileVersion "2.2.1"
 VIAddVersionKey LegalCopyright ""
 
 !define MUI_ICON "out/app.ico"
@@ -84,7 +84,7 @@ Section "PC Tune-Up" SecApp
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "2.2.0"
+  WriteRegStr HKLM "${UKEY}" "DisplayVersion" "2.2.1"
   WriteRegStr HKLM "${UKEY}" "DisplayIcon" "$INSTDIR\PCTuneUp.exe"
   WriteRegStr HKLM "${UKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
